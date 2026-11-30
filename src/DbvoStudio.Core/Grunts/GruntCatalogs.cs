@@ -18,6 +18,15 @@ public static partial class GruntCatalogs
 
     public static GruntCatalog BuiltIn(string target)
     {
+        switch (target)
+        {
+            case GruntTargets.Pcht: case GruntTargets.Spvs: break;
+            // PPA's groups are defined in code (PpaCatalog); DDF's events come from the dialogue packs a project picks.
+            case GruntTargets.Ppa: return new GruntCatalog { Target = target, Source = "built-in", SourceInfo = "PPA groups", Events = PpaCatalog.BuiltInEvents() };
+            case GruntTargets.Ddf: return new GruntCatalog { Target = target, Source = "built-in", SourceInfo = "DDF dialogue packs" };
+            case GruntTargets.Ostim: return new GruntCatalog { Target = target, Source = "built-in", SourceInfo = "OStim voice groups", Events = OStimCatalog.BuiltInEvents() };
+            default: return new GruntCatalog { Target = target, Source = "built-in", SourceInfo = "unknown mod" };
+        }
         var name = "DbvoStudio.Core.Grunts.Data." + target + ".json.gz";
         using var s = typeof(GruntCatalogs).Assembly.GetManifestResourceStream(name);
         if (s == null) return new GruntCatalog { Target = target, Source = "built-in", SourceInfo = "not in this build" };
@@ -42,9 +51,18 @@ public static partial class GruntCatalogs
     public static GruntCatalog Resolve(string target, string? modFolder, IEnumerable<GruntEventDef> custom, List<string> notes)
     {
         GruntCatalog c;
-        if (!string.IsNullOrWhiteSpace(modFolder) && Directory.Exists(modFolder))
+        bool readsMod = target is GruntTargets.Pcht or GruntTargets.Spvs; // DDF and PPA catalogs are built elsewhere (DdfPacks, PpaCatalog)
+        if (readsMod && !string.IsNullOrWhiteSpace(modFolder) && Directory.Exists(modFolder))
         {
-            try { c = target == GruntTargets.Spvs ? ReadSpvs(modFolder) : ReadPcht(modFolder); }
+            try
+            {
+                c = target switch
+                {
+                    GruntTargets.Spvs => ReadSpvs(modFolder),
+                    GruntTargets.Pcht => ReadPcht(modFolder),
+                    _ => throw new InvalidOperationException("No installed event list for " + GruntTargets.Short(target)),
+                };
+            }
             catch (Exception ex)
             {
                 notes.Add($"The installed {GruntTargets.Short(target)} files couldn't be read ({ex.Message}). Using the built-in event list.");
@@ -310,7 +328,12 @@ public static partial class GruntCatalogs
                     foreach (var x in tg)
                     {
                         var name = VoiceFileName(x.Row.Quest, x.Row.Topic, x.Row.FormId, x.Row.Response, x.Row.Light);
-                        var vt = target == GruntTargets.Spvs ? "SPVS_Replace{slot}" : "{vt}";
+                        var vt = target switch
+                        {
+                            GruntTargets.Spvs => "SPVS_Replace{slot}",
+                            GruntTargets.Pcht => "{vt}",
+                            _ => throw new InvalidOperationException("Shouts exist only for PCHT and SPVS."),
+                        };
                         var path = $@"Sound\Voice\{x.Row.Plugin}\{vt}\{name}";
                         if (!slot.Files.Contains(path, StringComparer.OrdinalIgnoreCase)) slot.Files.Add(path);
                     }
@@ -573,7 +596,14 @@ public static partial class GruntCatalogs
         var found = new List<GruntEventDef>();
         if (fileName.EndsWith(".toml", StringComparison.OrdinalIgnoreCase))
         {
-            if (target != GruntTargets.Spvs) { problems.Add("A .toml file holds SPVS (Audio Util) categories; open an SPVS project to import it."); return (found, problems); }
+            switch (target)
+            {
+                case GruntTargets.Spvs: break;
+                case GruntTargets.Ppa: problems.Add("A PPA voice config (.toml) is a whole voice pack: bring it in with Import ▾ → Import a PPA voice pack…, which adds its groups to the project."); return (found, problems);
+                case GruntTargets.Ostim: problems.Add("OStim voice projects add their own groups in the project (Setup & export → OStim voice); a .toml isn't one of them."); return (found, problems);
+                case GruntTargets.Pcht: case GruntTargets.Ddf: default:
+                    problems.Add("A .toml file holds SPVS (Audio Util) categories; open an SPVS project to import it."); return (found, problems);
+            }
             foreach (var (key, values) in ReadAudioUtilCategories(text))
             {
                 var v = values[0].Replace('/', '\\');
@@ -640,19 +670,28 @@ public static partial class GruntCatalogs
         if (e.Kind != "pool") return "only pool events (a folder of lines) can be added by hand";
         if (e.Folder.Length == 0) return "no folder";
         if (!FolderChars().IsMatch(e.Folder) || e.Folder.Split('\\').Any(s => s.Trim().Length == 0 || s.Trim() is "." or "..")) return "the folder has characters a game path can't use";
-        if (e.Target == GruntTargets.Spvs)
+        if (e.Target == GruntTargets.Ddf) return "DDF events come from the dialogue packs a project voices; add lines to your own copy of a pack instead";
+        if (e.Target == GruntTargets.Ostim) return "OStim voice groups are added in the project itself (Setup & export → OStim voice → + Add a group…)";
+        if (e.Target == GruntTargets.Ppa)
+        {
+            if (e.Folder.Contains('\\')) return "a PPA group folder is one folder name (no \\)";
+            if (string.IsNullOrWhiteSpace(e.Id)) e.Id = "ppa:" + e.Folder;
+            e.Ppa ??= PpaCatalog.DefaultPreset();
+        }
+        else if (e.Target == GruntTargets.Spvs)
         {
             if (e.Key.Length == 0) return "no Audio Util category key (the name SPVS's scripts ask for, e.g. MagicHeal)";
             if (!KeyChars().IsMatch(e.Key)) return "the category key may only have letters, digits and _";
             if (string.IsNullOrWhiteSpace(e.Id)) e.Id = "spvs:" + e.Key;
             if (current.Events.Any(x => x.Origin != "custom" && x.Key.Equals(e.Key, StringComparison.OrdinalIgnoreCase))) return $"SPVS already has the category {e.Key}";
         }
-        else
+        else if (e.Target == GruntTargets.Pcht)
         {
             if (e.Sndr.Length == 0) return "no sound descriptor (SNDR editor ID) to override";
             if (string.IsNullOrWhiteSpace(e.Id)) e.Id = "pcht:" + e.Folder;
             if (current.Events.Any(x => x.Origin != "custom" && x.Sndr.Equals(e.Sndr, StringComparison.OrdinalIgnoreCase))) return $"PCHT already has the descriptor {e.Sndr}";
         }
+        else return $"unknown mod \"{e.Target}\"";
         if (current.Events.Any(x => x.Origin != "custom" && x.Id.Equals(e.Id, StringComparison.OrdinalIgnoreCase))) return "an event with this ID is built in";
         if (current.Events.Any(x => x.Origin != "custom" && x.Kind == "pool" && x.Folder.Equals(e.Folder, StringComparison.OrdinalIgnoreCase))) return $"the folder {e.Folder} belongs to the built-in event \"{current.Events.First(x => x.Folder.Equals(e.Folder, StringComparison.OrdinalIgnoreCase)).Label}\"";
         if (alsoAdding != null && alsoAdding.Any(x => x.Folder.Equals(e.Folder, StringComparison.OrdinalIgnoreCase))) return "another imported event uses the same folder";

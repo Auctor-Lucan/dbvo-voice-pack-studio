@@ -10,7 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Whisper.net" Version="1.9.1" />
-    <Compile Include="../src/DbvoStudio.App/Backend.cs;../src/DbvoStudio.App/Backend.Extra.cs;../src/DbvoStudio.App/Backend.Revoice.cs;../src/DbvoStudio.App/Backend.V70.cs;../src/DbvoStudio.App/Backend.Books.cs;../src/DbvoStudio.App/Backend.Grunts.cs;../src/DbvoStudio.App/Backend.V82.cs;../src/DbvoStudio.App/Backend.ListCache.cs;../src/DbvoStudio.App/Backend.TakeEdit.cs;../src/DbvoStudio.App/Tools/*.cs" />
+    <Compile Include="../src/DbvoStudio.App/Backend.cs;../src/DbvoStudio.App/Backend.Extra.cs;../src/DbvoStudio.App/Backend.Revoice.cs;../src/DbvoStudio.App/Backend.V70.cs;../src/DbvoStudio.App/Backend.Books.cs;../src/DbvoStudio.App/Backend.Grunts.cs;../src/DbvoStudio.App/Backend.GruntKinds.cs;../src/DbvoStudio.App/Backend.GruntBulk.cs;../src/DbvoStudio.App/Backend.V82.cs;../src/DbvoStudio.App/Backend.ListCache.cs;../src/DbvoStudio.App/Backend.TakeEdit.cs;../src/DbvoStudio.App/Tools/*.cs" />
     <Compile Include="../tests/DbvoStudio.Core.Tests/TestPluginBuilder.cs;../tests/DbvoStudio.Core.Tests/BookPluginBuilder.cs" />
   </ItemGroup>
   <ItemGroup>

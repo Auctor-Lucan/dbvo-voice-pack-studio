@@ -9,9 +9,35 @@ public static class GruntTargets
     public const string Pcht = "pcht";
     /// <summary>Smart Player Voice System.</summary>
     public const string Spvs = "spvs";
+    /// <summary>Dynamic Dialogue Framework: voice packs for its dialogue packs (player or NPC voices).</summary>
+    public const string Ddf = "ddf";
+    /// <summary>Penetration Physics (PPA): voice presets in a .toml with loose WAV files.</summary>
+    public const string Ppa = "ppa";
+    /// <summary>OStim Standalone voice set: an ESL with sounds and dialogue, and its voice-set JSON.</summary>
+    public const string Ostim = "ostim";
 
-    public static string Name(string target) => target == Spvs ? "Smart Player Voice System" : "PC Head Tracking";
-    public static string Short(string target) => target == Spvs ? "SPVS" : "PCHT";
+    public static readonly string[] All = { Pcht, Spvs, Ddf, Ppa, Ostim };
+    public static bool IsKnown(string target) => All.Contains(target);
+
+    public static string Name(string target) => target switch
+    {
+        Pcht => "PC Head Tracking",
+        Spvs => "Smart Player Voice System",
+        Ddf => "Dynamic Dialogue Framework",
+        Ppa => "Penetration Physics",
+        Ostim => "OStim voice",
+        _ => target,
+    };
+
+    public static string Short(string target) => target switch
+    {
+        Pcht => "PCHT",
+        Spvs => "SPVS",
+        Ddf => "DDF",
+        Ppa => "PPA",
+        Ostim => "OStim",
+        _ => target.ToUpperInvariant(),
+    };
 }
 
 /// <summary>
@@ -46,13 +72,20 @@ public sealed class GruntEventDef
     public List<string> VanillaNames { get; set; } = new();
     /// <summary>Fixed slots (Kind = slots).</summary>
     public List<GruntSlotDef> Slots { get; set; } = new();
+    /// <summary>DDF: slots left out because the project's voice never says them (a line for the other sex).</summary>
+    public List<string> HiddenSlots { get; set; } = new();
     /// <summary>The PCHT folders whose lines suit this event (cross import between PCHT and SPVS projects).</summary>
     public List<string> PchtFolders { get; set; } = new();
     /// <summary>Spoken words (greetings, comments) rather than grunts: subtitles and text-to-speech make sense.</summary>
     public bool Spoken { get; set; }
-    /// <summary>built-in | installed | custom</summary>
+    /// <summary>built-in | installed | custom | project (a PPA group of one project) | copy / library (DDF packs)</summary>
     public string Origin { get; set; } = "built-in";
     public string Notes { get; set; } = "";
+    /// <summary>DDF: the dialogue pack and topic this event is.</summary>
+    public string PackId { get; set; } = "";
+    public string Topic { get; set; } = "";
+    /// <summary>PPA: the group's default preset settings (the project keeps its own changes).</summary>
+    public PpaPreset? Ppa { get; set; }
 }
 
 /// <summary>A fixed file of a slots event: one line goes into every path listed.</summary>
@@ -71,6 +104,16 @@ public sealed class GruntSlotDef
     public string Gender { get; set; } = "";
     /// <summary>Cross-import key shared by PCHT and SPVS slots that play the same thing (shout form ID + phase).</summary>
     public string Link { get; set; } = "";
+    /// <summary>DDF: who says the line (actor, target, player…) and whether the mouth is free.</summary>
+    public string Speaker { get; set; } = "";
+    /// <summary>DDF: the sex the speaker must have for the line to play (male | female; empty = either), from its conditions.</summary>
+    public string SpeakerSex { get; set; } = "";
+    /// <summary>DDF: the player's sex the line needs (playerSex condition; empty = either).</summary>
+    public string PlayerSex { get; set; } = "";
+    public string Mouth { get; set; } = "";
+    /// <summary>DDF: line | question | answer; the line or pair ID in the dialogue pack.</summary>
+    public string Part { get; set; } = "";
+    public string EntryId { get; set; } = "";
 }
 
 public sealed class GruntCatalog
@@ -110,6 +153,9 @@ public sealed class GruntProject
     public Dictionary<string, GruntEventState> Events { get; set; } = new();
     public PchtExportSettings Pcht { get; set; } = new();
     public SpvsExportSettings Spvs { get; set; } = new();
+    public DdfExportSettings Ddf { get; set; } = new();
+    public PpaExportSettings Ppa { get; set; } = new();
+    public OStimExportSettings Ostim { get; set; } = new();
     public GruntAudioSettings Audio { get; set; } = new();
     public string OutputFolder { get; set; } = "";
     public DateTime? LastExportUtc { get; set; }
@@ -228,6 +274,173 @@ public sealed class SpvsExportSettings
     public bool Subtitles { get; set; } = true;
     /// <summary>Subtitle language code: en, ja, zh, fr, de, it, pl, es, ru, or a lowercase language name.</summary>
     public string SubtitleLanguage { get; set; } = "en";
+}
+
+public sealed class DdfExportSettings
+{
+    /// <summary>The dialogue packs (pack.id) the project voices: originals (read only) or your own copies.</summary>
+    public List<string> Packs { get; set; } = new();
+    /// <summary>player | voicetype | npc</summary>
+    public string Mode { get; set; } = "player";
+    /// <summary>Player: the voice profile DDF groups the files under (one voice in DDF's menu). Not "auto".</summary>
+    public string VoiceProfile { get; set; } = "";
+    /// <summary>Player: the name DDF shows for the voice (pack.name).</summary>
+    public string DisplayName { get; set; } = "";
+    /// <summary>Folder under Sound\TMSDynamicDialogue and TMSDynamicDialogue\Packs that holds this pack's files.</summary>
+    public string Root { get; set; } = "";
+    /// <summary>Voice type mode: the voice type editor IDs that get this voice (e.g. FemaleSultry).</summary>
+    public List<string> VoiceTypes { get; set; } = new();
+    /// <summary>NPC mode: each NPC and the new voice type it gets.</summary>
+    public List<DdfNpc> Npcs { get; set; } = new();
+    /// <summary>NPC modes: put the audio in one BSA with a small plugin that loads it (otherwise loose files).</summary>
+    public bool Bsa { get; set; } = true;
+    /// <summary>NPC modes: the plugin (and BSA) name without extension; empty = "DDF - &lt;project name&gt;".</summary>
+    public string PluginName { get; set; } = "";
+    /// <summary>Write the dialogue JSON of each copy the project voices (off when another project ships the copy).</summary>
+    public bool WriteDialogueCopies { get; set; } = true;
+    /// <summary>
+    /// What the voice is given for each line, by "eventId|slotId", where it differs from the default (the subtitle without
+    /// {partnerName}). The text-to-speech window, the line's own box and the bulk tools read and write it.
+    /// </summary>
+    public Dictionary<string, string> Spoken { get; set; } = new();
+    /// <summary>The subtitle each own spoken text was written for (a newer subtitle shows the line as saying older words).</summary>
+    public Dictionary<string, string> SpokenBase { get; set; } = new();
+}
+
+public sealed class DdfNpc
+{
+    /// <summary>Plugin|FormID, e.g. Skyrim.esm|013BAB (the ID without the load order byte).</summary>
+    public string Ref { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>The editor ID of the new voice type this NPC gets.</summary>
+    public string VoiceType { get; set; } = "";
+}
+
+public sealed class PpaExportSettings
+{
+    /// <summary>The .toml name and the folder under Sound\Fx that holds the WAV files (letters, digits, _ and -).</summary>
+    public string PackName { get; set; } = "";
+    /// <summary>player | npc</summary>
+    public string Who { get; set; } = "player";
+    /// <summary>NPCs: female | male | any (the player's sex comes from the project's voice).</summary>
+    public string Sex { get; set; } = "female";
+    public List<string> VoiceTypes { get; set; } = new();
+    /// <summary>NPC base records as Plugin|FormID.</summary>
+    public List<string> NpcIds { get; set; } = new();
+    /// <summary>Race records as Plugin|FormID.</summary>
+    public List<string> Races { get; set; } = new();
+    public double MasterVolume { get; set; } = 1.0;
+    /// <summary>Kept from an imported pack and written back as it was.</summary>
+    public List<string> Inherits { get; set; } = new();
+    /// <summary>Write a .lip next to each WAV that has text (only used with PPA's expression system).</summary>
+    public bool WriteLip { get; set; }
+    /// <summary>The project's settings for each group, by event ID (missing = the group's defaults).</summary>
+    public Dictionary<string, PpaPreset> Presets { get; set; } = new();
+    /// <summary>This project's own groups (imported or added here), next to the built-in ones.</summary>
+    public List<GruntEventDef> Groups { get; set; } = new();
+    /// <summary>Text-to-speech prompts and how many takes bulk generation makes, by event ID (missing = the group's defaults).</summary>
+    public Dictionary<string, PpaPrompts> Prompts { get; set; } = new();
+    /// <summary>This project's own groups that were removed, with their settings (Restore puts them back).</summary>
+    public List<GruntEventDef> RemovedGroups { get; set; } = new();
+    public Dictionary<string, PpaPreset> RemovedPresets { get; set; } = new();
+}
+
+/// <summary>An OStim Standalone voice set: one ESL (voice type, sounds, conditions, dialogue) and its voice-set JSON.</summary>
+public sealed class OStimExportSettings
+{
+    /// <summary>The name OStim's MCM shows for the voice set (empty = the project's name).</summary>
+    public string VoiceName { get; set; } = "";
+    /// <summary>The plugin's name without extension (empty = "&lt;project name&gt; OStim Voice").</summary>
+    public string PluginName { get; set; } = "";
+    /// <summary>The editor ID of the new voice type (the voice set's own voice; dialogue files are under it).</summary>
+    public string VoiceType { get; set; } = "";
+    /// <summary>The folder under Soundx that holds the sound files (letters, digits, _ and -).</summary>
+    public string Root { get; set; } = "";
+    /// <summary>mcm (only when picked in OStim's MCM) | player (the player automatically) | npcs (voice types, NPCs, races)</summary>
+    public string Who { get; set; } = "mcm";
+    /// <summary>who = npcs: voice types, NPC base records and races as Plugin|FormID (the voice set's aliases).</summary>
+    public List<string> VoiceTypes { get; set; } = new();
+    public List<string> NpcIds { get; set; } = new();
+    public List<string> Races { get; set; } = new();
+    /// <summary>who = npcs: give the NPCs listed by ID the new voice type with SkyPatcher (their dialogue then plays as normal dialogue).</summary>
+    public bool GiveNpcsVoiceType { get; set; }
+    /// <summary>This project's own groups (sound: Kind pool; dialogue: Kind slots); Key holds the condition.</summary>
+    public List<GruntEventDef> Groups { get; set; } = new();
+    /// <summary>Sound groups: text-to-speech prompts and takes to make, by event ID (missing = the group's defaults).</summary>
+    public Dictionary<string, PpaPrompts> Prompts { get; set; } = new();
+    /// <summary>Dialogue groups: the written lines (subtitles), by event ID.</summary>
+    public Dictionary<string, List<OStimLine>> Lines { get; set; } = new();
+    /// <summary>Kept from earlier versions (line IDs are random now).</summary>
+    public int NextLine { get; set; } = 1;
+    /// <summary>
+    /// The plugin's form IDs (local, 0x800 and up) by what they are for: vt, quest, perk:&lt;condition&gt;, sndr:/dial:/dlbr:&lt;event&gt;,
+    /// info:&lt;event&gt;|&lt;line&gt;. Kept between exports so updates keep their IDs and .fuz names; removed items keep theirs until
+    /// Renumber.
+    /// </summary>
+    public Dictionary<string, uint> Ids { get; set; } = new();
+    /// <summary>Written lines removed from a group, by event ID (Restore puts them back with their audio).</summary>
+    public Dictionary<string, List<OStimLine>> RemovedLines { get; set; } = new();
+    /// <summary>The project's own groups that were removed (Restore puts them back).</summary>
+    public List<GruntEventDef> RemovedGroups { get; set; } = new();
+}
+
+/// <summary>One written line of an OStim dialogue group: one INFO in the plugin, one .fuz.</summary>
+public sealed class OStimLine
+{
+    public string Id { get; set; } = "";
+    /// <summary>The subtitle (the INFO's response text and the .lip text).</summary>
+    public string Text { get; set; } = "";
+}
+
+/// <summary>A PPA group's text-to-speech prompts: bulk generation makes <see cref="Takes"/> takes, cycling through them.</summary>
+public sealed class PpaPrompts
+{
+    public List<string> Texts { get; set; } = new();
+    public int Takes { get; set; } = 5;
+}
+
+/// <summary>One [[VoicePreset]] of a PPA voice config, without its Sounds (the export writes those).</summary>
+public sealed class PpaPreset
+{
+    /// <summary>The preset's Name in the .toml (empty = from the group's folder).</summary>
+    public string Name { get; set; } = "";
+    public int Priority { get; set; }
+    /// <summary>Who, on top of the project's setting: Sex values (0 male, 1 female), base IDs, voice types, races.</summary>
+    public List<int> Sex { get; set; } = new();
+    public List<string> BaseIds { get; set; } = new();
+    public List<string> VoiceTypes { get; set; } = new();
+    public List<string> Races { get; set; } = new();
+    public List<string> PenetratedSites { get; set; } = new();
+    public List<string> PenetratingSites { get; set; } = new();
+    public List<string> Contexts { get; set; } = new();
+    /// <summary>"" (not written) | Auto | Penetrated | Penetrating</summary>
+    public string Role { get; set; } = "";
+    public double? SpeedMin { get; set; }
+    public double? SpeedMax { get; set; }
+    public double? DepthMin { get; set; }
+    public double? DepthMax { get; set; }
+    public double? GirthMin { get; set; }
+    public double? GirthMax { get; set; }
+    public bool? HasPenis { get; set; }
+    /// <summary>Predicate lines this tool doesn't edit, kept as they were ("Key = value").</summary>
+    public List<string> ExtraPredicates { get; set; } = new();
+    public List<PpaTrigger> Triggers { get; set; } = new();
+}
+
+public sealed class PpaTrigger
+{
+    /// <summary>Interval | Speed | Random | Ejaculate | CumInVagina | CumInAnus | CumInMouth | CumOnBody</summary>
+    public string Type { get; set; } = "Interval";
+    public double? Interval { get; set; }
+    public List<double> SpeedRange { get; set; } = new();
+    public List<double> Gap { get; set; } = new();
+    public string Site { get; set; } = "";
+    public string Role { get; set; } = "";
+    public double? RandomChance { get; set; }
+    public double? MinDelay { get; set; }
+    public double? Delay { get; set; }
+    /// <summary>Trigger lines this tool doesn't edit, kept as they were.</summary>
+    public List<string> Extra { get; set; } = new();
 }
 
 public sealed class GruntAudioSettings

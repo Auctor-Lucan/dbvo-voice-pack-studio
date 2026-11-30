@@ -20,8 +20,10 @@ public sealed class PlannedFile
     public GruntLine? Line { get; init; }
     public string EventId { get; init; } = "";
     public byte[]? Bytes { get; set; }
-    /// <summary>Audio: wav | xwm | fuz.</summary>
+    /// <summary>Audio: wav | xwm | fuz; DDF/PPA also lip (a .lip from the text), ppawav and ppalip (silence trimmed).</summary>
     public string Format { get; init; } = "";
+    /// <summary>DDF NPC packs: the BSA (relative to the output) this file goes into instead of being written loose.</summary>
+    public string? Bsa { get; init; }
 }
 
 public sealed class GruntExportPlan
@@ -204,6 +206,14 @@ public static partial class GruntService
     /// </summary>
     public static (int Files, int Events, List<string> Notes) ImportPackFolder(GruntProject p, GruntCatalog cat, string folder)
     {
+        switch (p.Target)
+        {
+            case GruntTargets.Pcht: case GruntTargets.Spvs: break;
+            case GruntTargets.Ddf: throw new InvalidOperationException("DDF voice packs are imported with their voice JSON files (Import ▾ → Import a DDF voice pack…).");
+            case GruntTargets.Ppa: throw new InvalidOperationException("PPA voice packs are imported with their .toml (Import ▾ → Import a PPA voice pack…).");
+            case GruntTargets.Ostim: throw new InvalidOperationException("OStim voice sets are imported with their JSON (Import ▾ → Import an OStim voice set…).");
+            default: throw new InvalidOperationException("Unknown mod: " + p.Target);
+        }
         var notes = new List<string>();
         int files = 0;
         var touched = new HashSet<string>();
@@ -245,7 +255,7 @@ public static partial class GruntService
                     foreach (var sp in SpvsSourcesFor(ev))
                         AddPool(ev, Path.Combine(spvsRoot, Native(sp)));
             }
-            else
+            else if (p.Target == GruntTargets.Spvs)
             {
                 if (spvsRoot != null) AddPool(ev, Path.Combine(spvsRoot, Native(ev.Folder)));
                 else if (pchtRoot != null)
@@ -302,7 +312,9 @@ public static partial class GruntService
     /// <summary>File names (no extension) the other mod uses for the same shout part.</summary>
     private static IEnumerable<string> OtherNamesFor(string link, string target)
     {
-        var other = GruntCatalogs.BuiltIn(target == GruntTargets.Pcht ? GruntTargets.Spvs : GruntTargets.Pcht);
+        string? otherTarget = target switch { GruntTargets.Pcht => GruntTargets.Spvs, GruntTargets.Spvs => GruntTargets.Pcht, _ => null };
+        if (otherTarget == null) return Enumerable.Empty<string>(); // DDF and PPA have no shouts and nothing to cross-match
+        var other = GruntCatalogs.BuiltIn(otherTarget);
         return other.Events.SelectMany(e => e.Slots).Where(s => s.Link == link).SelectMany(s => s.Files).Select(Leaf);
     }
 
@@ -327,6 +339,8 @@ public static partial class GruntService
     /// <summary>Copies the lines of another Player Grunts project (PCHT ↔ SPVS uses SPVS's own event mapping). Returns lines added.</summary>
     public static int ImportProject(GruntProject into, GruntCatalog intoCat, GruntProject from, GruntCatalog fromCat, string fromFolder, string intoFolder)
     {
+        if (!CanCopyBetween(from.Target, into.Target))
+            throw new InvalidOperationException($"Lines can't be copied from a {GruntTargets.Short(from.Target)} project into a {GruntTargets.Short(into.Target)} project. DDF and PPA projects only copy from projects of their own kind.");
         int added = 0;
         GruntLine CopyLine(GruntLine l, string? slot = null)
         {
@@ -359,8 +373,9 @@ public static partial class GruntService
                 continue;
             }
             if (into.Target == from.Target) sources = fromCat.Events.Where(e => e.Id == ev.Id).Select(e => (e, State(from, e.Id)));
-            else if (into.Target == GruntTargets.Spvs) sources = fromCat.Events.Where(e => e.Kind == "pool" && ev.PchtFolders.Contains(e.Folder, StringComparer.OrdinalIgnoreCase)).Select(e => (e, State(from, e.Id)));
-            else sources = fromCat.Events.Where(e => e.Kind == "pool" && e.PchtFolders.Contains(ev.Folder, StringComparer.OrdinalIgnoreCase)).Select(e => (e, State(from, e.Id)));
+            else if (into.Target == GruntTargets.Spvs && from.Target == GruntTargets.Pcht) sources = fromCat.Events.Where(e => e.Kind == "pool" && ev.PchtFolders.Contains(e.Folder, StringComparer.OrdinalIgnoreCase)).Select(e => (e, State(from, e.Id)));
+            else if (into.Target == GruntTargets.Pcht && from.Target == GruntTargets.Spvs) sources = fromCat.Events.Where(e => e.Kind == "pool" && e.PchtFolders.Contains(ev.Folder, StringComparer.OrdinalIgnoreCase)).Select(e => (e, State(from, e.Id)));
+            else continue;
             foreach (var (_, fst) in sources)
                 foreach (var l in fst.Lines)
                 {
@@ -373,6 +388,13 @@ public static partial class GruntService
         }
         return added;
     }
+
+    /// <summary>
+    /// Whether "Copy from another project" works between two kinds: the same kind always, PCHT and SPVS with each other.
+    /// DDF and PPA have nothing to do with PCHT and SPVS (or with each other), so there is no copying between them.
+    /// </summary>
+    public static bool CanCopyBetween(string from, string into) =>
+        from == into || (from, into) is (GruntTargets.Pcht, GruntTargets.Spvs) or (GruntTargets.Spvs, GruntTargets.Pcht);
 
     /// <summary>Finds missing files again under a folder, by file name. Returns how many were found.</summary>
     public static int Relink(GruntProject p, string projectFolder, string folder)
@@ -416,7 +438,7 @@ public static partial class GruntService
     /// Plans an export: every file it would write, the plugins (built and validated in memory), and every problem.
     /// Nothing is written. <paramref name="pchtSource"/> is the installed PC Head Tracking - MCM.esp (PCHT projects).
     /// </summary>
-    public static GruntExportPlan Plan(GruntProject p, GruntCatalog cat, string projectFolder, PluginFile? pchtSource, AppTools tools, GruntCatalog? installedForChecks = null)
+    public static GruntExportPlan Plan(GruntProject p, GruntCatalog cat, string projectFolder, PluginFile? pchtSource, AppTools tools, GruntCatalog? installedForChecks = null, DdfContext? ddf = null, PpaContext? ppa = null, OStimContext? ostim = null)
     {
         var plan = new GruntExportPlan();
         void Err(string t, string? ev = null, string? line = null) => plan.Issues.Add(new GruntIssue("error", t, ev, line));
@@ -424,8 +446,13 @@ public static partial class GruntService
         void Info(string t, string? ev = null) => plan.Issues.Add(new GruntIssue("info", t, ev));
         var fmt = p.Audio.Format;
         if (string.IsNullOrWhiteSpace(p.OutputFolder)) Err("Choose the output folder (Export settings).");
-        if (fmt is "xwm" or "fuz" && !tools.Xwma) Err($"{fmt.ToUpperInvariant()} files need xWMAEncode.exe. Pick it in Global Settings → General & tools → Tools, or export WAV.");
-        if (fmt == "fuz" && !tools.Lip) Warn("FaceFXWrapper or FonixData.cdf isn't set, so the .fuz files get no lip sync data (grunts rarely need it).");
+        if (fmt is "xwm" or "fuz" && !tools.Xwma)
+            Err(p.Target == GruntTargets.Ddf && p.Ddf.Mode != "player"
+                ? "NPC voices are .fuz files, which need xWMAEncode.exe. Pick it in Global Settings → General & tools → Tools."
+                : $"{fmt.ToUpperInvariant()} files need xWMAEncode.exe. Pick it in Global Settings → General & tools → Tools, or export WAV.");
+        if (fmt == "fuz" && !tools.Lip) Warn(p.Target == GruntTargets.Ddf
+            ? "FaceFXWrapper or FonixData.cdf isn't set, so the .fuz files get no lip sync data (mouths don't move with the words)."
+            : "FaceFXWrapper or FonixData.cdf isn't set, so the .fuz files get no lip sync data (grunts rarely need it).");
         if (!tools.Ffmpeg) Err("ffmpeg.exe wasn't found. Pick it in Global Settings → General & tools → Tools.");
         if (p.Audio.Normalize && (p.Audio.TargetLufs > -6 || p.Audio.TargetLufs < -40)) Err("The loudness target must be between -40 and -6 LUFS.");
 
@@ -443,26 +470,51 @@ public static partial class GruntService
                 if (!File.Exists(src)) Err($"{ev.Label}: the audio file is missing ({src}). Use Find missing files, or remove the line.", ev.Id, l.Id);
                 else if (l.DurationSeconds > 0 && l.DurationSeconds < 0.05) Warn($"{ev.Label}: {Path.GetFileName(src)} is almost silent ({l.DurationSeconds:0.00} s).", ev.Id, l.Id);
                 else if (p.Target == GruntTargets.Pcht && ev.Kind == "pool" && l.DurationSeconds > 5) Warn($"{ev.Label}: {Path.GetFileName(src)} is {l.DurationSeconds:0.0} s long; PCHT recommends under 5 s.", ev.Id, l.Id);
-                if (ev.Kind == "slots" && (l.Slot.Length == 0 || ev.Slots.All(s => s.Id != l.Slot))) Err($"{ev.Label}: a line isn't in any of the shout's parts.", ev.Id, l.Id);
+                if (ev.Kind == "slots" && (l.Slot.Length == 0 || ev.Slots.All(s => s.Id != l.Slot)))
+                {
+                    // A DDF line whose entry was removed from the user's copy of the pack: kept in the project, not exported.
+                    if (p.Target == GruntTargets.Ddf && ev.HiddenSlots.Contains(l.Slot))
+                        Warn($"{ev.Label}: a line ({l.Slot}) is for a speaker of the other sex, which a {p.Gender} voice never says, so it isn't exported. Remove the line, or choose Both under Voice.", ev.Id, l.Id);
+                    else if (p.Target == GruntTargets.Ddf) Warn($"{ev.Label}: a line's dialogue entry ({l.Slot}) isn't in the pack any more, so it isn't exported. Remove the line, or put the entry back.", ev.Id, l.Id);
+                    else if (p.Target == GruntTargets.Ostim) Warn($"{ev.Label}: audio whose written line was removed isn't exported. Remove the audio, or undo the removal (Ctrl+Z).", ev.Id, l.Id);
+                    else Err($"{ev.Label}: a line isn't in any of the shout's parts.", ev.Id, l.Id);
+                }
             }
-            var dupSources = st.Lines.GroupBy(l => l.Source, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList();
+            // DDF lines with the same words often share one file on purpose (one file per line, nothing plays "more often").
+            var dupSources = p.Target == GruntTargets.Ddf ? new() : st.Lines.GroupBy(l => l.Source, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList();
             foreach (var d in dupSources) Warn($"{ev.Label}: {Path.GetFileName(d.Key)} is assigned {d.Count()} times (it plays more often).", ev.Id);
         }
         var used = p.Events.Where(kv => byId.ContainsKey(kv.Key) && !kv.Value.Skipped && kv.Value.Lines.Count > 0).Select(kv => (Ev: byId[kv.Key], St: kv.Value)).ToList();
         if (used.Count == 0) Err("No event has audio yet.");
 
-        if (p.Target == GruntTargets.Pcht) PlanPcht(p, used, cat, plan, pchtSource, Err, Warn, Info, fmt);
-        else PlanSpvs(p, used, cat, plan, Err, Warn, Info, fmt, installedForChecks);
+        switch (p.Target)
+        {
+            case GruntTargets.Pcht: PlanPcht(p, used, cat, plan, pchtSource, Err, Warn, Info, fmt); break;
+            case GruntTargets.Spvs: PlanSpvs(p, used, cat, plan, Err, Warn, Info, fmt, installedForChecks); break;
+            case GruntTargets.Ddf: PlanDdf(p, used, cat, plan, Err, Warn, Info, tools, ddf ?? new DdfContext()); break;
+            case GruntTargets.Ppa: PlanPpa(p, used, cat, plan, Err, Warn, Info, tools, ppa ?? new PpaContext()); break;
+            case GruntTargets.Ostim: PlanOstim(p, used, cat, plan, Err, Warn, Info, tools, ostim ?? new OStimContext()); break;
+            default: Err($"Unknown mod \"{p.Target}\".", null, null); break;
+        }
 
+        string emptyNote = p.Target switch
+        {
+            GruntTargets.Pcht => " (the event plays nothing, as with PCHT's own empty folders)",
+            GruntTargets.Spvs => " (SPVS skips the event)",
+            GruntTargets.Ppa => " (no preset is written for the group)",
+            GruntTargets.Ostim => " (no sound descriptor is written for the group)",
+            _ => "",
+        };
         foreach (var ev in cat.Events.Where(e => e.Kind == "pool" && (!p.Events.TryGetValue(e.Id, out var s) || (s.Lines.Count == 0 && !s.Skipped))))
-            plan.Issues.Add(new GruntIssue("info", $"{ev.Category} · {ev.Label}: no audio{(p.Target == GruntTargets.Pcht ? " (the event plays nothing, as with PCHT's own empty folders)" : " (SPVS skips the event)")}.", ev.Id));
+            plan.Issues.Add(new GruntIssue("info", $"{ev.Category} · {ev.Label}: no audio{emptyNote}.", ev.Id));
 
         // Overwrites: files in the output that this project's last export didn't write.
         if (!string.IsNullOrWhiteSpace(p.OutputFolder) && Directory.Exists(p.OutputFolder))
         {
             var mine = new HashSet<string>(p.ExportedFiles, StringComparer.OrdinalIgnoreCase);
-            foreach (var f in plan.Files)
-                if (!mine.Contains(f.Rel) && File.Exists(Path.Combine(p.OutputFolder, Native(f.Rel)))) plan.WouldOverwrite.Add(f.Rel);
+            // Files that go into a BSA aren't written loose; the BSA itself is.
+            foreach (var rel in plan.Files.Where(f => f.Bsa == null).Select(f => f.Rel).Concat(plan.Files.Where(f => f.Bsa != null).Select(f => f.Bsa!).Distinct(StringComparer.OrdinalIgnoreCase)))
+                if (!mine.Contains(rel) && File.Exists(Path.Combine(p.OutputFolder, Native(rel)))) plan.WouldOverwrite.Add(rel);
             if (plan.WouldOverwrite.Count > 0) Warn($"{plan.WouldOverwrite.Count} file(s) in the output folder weren't written by this project and would be replaced, e.g. {plan.WouldOverwrite[0]}.");
         }
         return plan;
@@ -639,11 +691,44 @@ public static partial class GruntService
     /// <summary>What the export can use.</summary>
     public sealed record AppTools(bool Ffmpeg, bool Xwma, bool Lip);
 
+    /// <summary>An export that failed after some files were already moved into the output folder (the message says how many).</summary>
+    public sealed class ExportPartlyWrittenException(string message) : IOException(message);
+
+    /// <summary>A Player Grunts project ID as the library makes them (letters and digits), so a bad ID never names another folder.</summary>
+    public static bool ValidProjectId(string id) => id.Length is >= 4 and <= 32 && id.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c)) && id != "ddf";
+
+    /// <summary>
+    /// The slot a recording or a text-to-speech take goes to: the one asked for, or (none asked) the first without audio.
+    /// Null with the reason when that slot isn't in the event any more (a line removed from your copy of a DDF pack) or every
+    /// slot of a DDF topic has audio: the take is never put on another line.
+    /// </summary>
+    public static GruntSlotDef? SlotForTake(GruntEventDef ev, GruntEventState st, string slotId, string target, out string why)
+    {
+        why = "";
+        if (slotId.Length > 0)
+        {
+            var s = ev.Slots.FirstOrDefault(x => x.Id == slotId);
+            if (s == null) why = target == GruntTargets.Ddf ? "That line isn't in the pack any more (it was removed from your copy). Restore the line first; the take is kept."
+                : target == GruntTargets.Ostim ? "That written line isn't in the group any more (Ctrl+Z brings it back); the take is kept." : "That part isn't in the event any more; the take is kept.";
+            return s;
+        }
+        var free = ev.Slots.FirstOrDefault(x => !st.Lines.Any(l => l.Slot == x.Id));
+        if (free != null) return free;
+        if (ev.Slots.Count == 0) { why = target == GruntTargets.Ostim ? "This group has no written lines: write one first." : "This topic has no lines: add one first."; return null; }
+        if (target == GruntTargets.Ddf) { why = "Every line of this topic has audio. Use a line's own buttons to replace its audio."; return null; }
+        if (target == GruntTargets.Ostim) { why = "Every written line of this group has audio. Use a line's own buttons to replace its audio, or write a new line."; return null; }
+        return ev.Slots.First(); // PCHT and SPVS shouts: as before, the first part
+    }
+
     public sealed class ExportResult
     {
         public int Written { get; set; }
         public int Converted { get; set; }
         public int Removed { get; set; }
+        /// <summary>.lip files the plan had that couldn't be made (no speech found in the audio).</summary>
+        public int LipsLeftOut { get; set; }
+        /// <summary>Old files of this project that couldn't be removed (in use); tried again next time.</summary>
+        public List<string> NotRemoved { get; } = new();
         public string Report { get; set; } = "";
     }
 
@@ -656,6 +741,10 @@ public static partial class GruntService
         IProgress<(int Done, int Total, string Text)>? progress, CancellationToken ct)
     {
         if (plan.HasErrors) throw new InvalidOperationException("The project has problems to fix first (see Check).");
+        // One file per path, always (a plan listing a path twice would move it twice).
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var twice = plan.Files.Where(f => !seen.Add(f.Rel)).ToList();
+        foreach (var f in twice) plan.Files.Remove(f);
         var output = Path.GetFullPath(p.OutputFolder);
         var parent = Path.GetDirectoryName(output) ?? output;
         Directory.CreateDirectory(parent);
@@ -670,6 +759,7 @@ public static partial class GruntService
             var converted = await ConvertAllAsync(p, plan, projectFolder, cache, tools, progress, ct); // line+format → cached file
             result.Converted = converted.Count;
             int done = 0, total = plan.Files.Count;
+            var notMade = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var f in plan.Files)
             {
                 ct.ThrowIfCancellationRequested();
@@ -678,29 +768,65 @@ public static partial class GruntService
                 if (f.Bytes != null) await File.WriteAllBytesAsync(dest, f.Bytes, ct);
                 else if (f.Line != null)
                 {
-                    File.Copy(converted[f.Line.Id + "|" + f.Format], dest, true);
+                    if (!converted.TryGetValue(f.Line.Id + "|" + f.Format, out var made))
+                    {
+                        if (f.Kind != "lip") throw new InvalidOperationException("A file wasn't converted: " + f.Rel);
+                        notMade.Add(f.Rel); // no speech found for the .lip
+                        progress?.Report((++done, total, Path.GetFileName(f.Rel)));
+                        continue;
+                    }
+                    File.Copy(made, dest, true);
                 }
                 result.Written++;
                 progress?.Report((++done, total, Path.GetFileName(f.Rel)));
             }
 
-            // Move into place: remove this project's own old files that the new export doesn't write, then copy over.
+            // DDF NPC packs: the files planned into a BSA are packed from the staging folder and only the BSA stays.
+            var loose = plan.Files.Where(f => f.Bsa == null && !notMade.Contains(f.Rel)).Select(f => f.Rel).ToList();
+            result.LipsLeftOut = notMade.Count;
+            foreach (var g in plan.Files.Where(f => f.Bsa != null && !notMade.Contains(f.Rel)).GroupBy(f => f.Bsa!, StringComparer.OrdinalIgnoreCase))
+            {
+                ct.ThrowIfCancellationRequested();
+                progress?.Report((done, total, "Packing " + g.Key));
+                var bsaPath = Path.Combine(staging, Native(g.Key));
+                Directory.CreateDirectory(Path.GetDirectoryName(bsaPath)!);
+                Archives.BsaWriter.Write(bsaPath, g.Select(f => new Archives.BsaWriter.Entry(f.Rel, Path.Combine(staging, Native(f.Rel)))).ToList(), ct);
+                foreach (var f in g) { var sp = Path.Combine(staging, Native(f.Rel)); if (File.Exists(sp)) File.Delete(sp); }
+                loose.Add(g.Key);
+            }
+
+            // Move into place first; only then remove this project's own old files that the new export doesn't write. If a move
+            // fails, the files moved so far are listed as this project's (so the next export cleans them up) and the error says
+            // truthfully what changed.
             ct.ThrowIfCancellationRequested();
             Directory.CreateDirectory(output);
-            var now = new HashSet<string>(plan.Files.Select(f => f.Rel), StringComparer.OrdinalIgnoreCase);
+            var moved = new List<string>();
+            try
+            {
+                foreach (var rel in loose)
+                {
+                    var from = Path.Combine(staging, rel.Replace('\\', Path.DirectorySeparatorChar));
+                    var to = Path.Combine(output, rel.Replace('\\', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.Move(from, to, true);
+                    moved.Add(rel);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (moved.Count == 0) throw;
+                p.ExportedFiles = p.ExportedFiles.Concat(moved).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                throw new ExportPartlyWrittenException($"{moved.Count} of {loose.Count} files were written to the output folder before this error: {e.Message} Your earlier files are still there; export again to finish.");
+            }
+            var now = new HashSet<string>(loose, StringComparer.OrdinalIgnoreCase);
             foreach (var old in p.ExportedFiles.Where(o => !now.Contains(o)))
             {
                 var path = Path.Combine(output, old.Replace('\\', Path.DirectorySeparatorChar));
-                if (File.Exists(path)) { File.Delete(path); result.Removed++; DeleteEmptyParents(Path.GetDirectoryName(path)!, output); }
+                try { if (File.Exists(path)) { File.Delete(path); result.Removed++; DeleteEmptyParents(Path.GetDirectoryName(path)!, output); } }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { result.NotRemoved.Add(old); }
             }
-            foreach (var f in plan.Files)
-            {
-                var from = Path.Combine(staging, f.Rel.Replace('\\', Path.DirectorySeparatorChar));
-                var to = Path.Combine(output, f.Rel.Replace('\\', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Move(from, to, true);
-            }
-            p.ExportedFiles = plan.Files.Select(f => f.Rel).ToList();
+            p.ExportedFiles = loose.Concat(result.NotRemoved).ToList();
+            if (twice.Count > 0) plan.Notes.Add($"{twice.Count} file(s) were listed twice in the plan and written once.");
             p.LastExportUtc = DateTime.UtcNow;
             result.Report = Report(p, cat, plan, result);
             p.LastReport = result.Report;
@@ -735,7 +861,7 @@ public static partial class GruntService
     {
         var src = SourcePath(l, projectFolder);
         var a = p.Audio;
-        var key = Hash(string.Join("|", src, File.GetLastWriteTimeUtc(src).Ticks, new FileInfo(src).Length, format, a.Normalize, a.TargetLufs, a.PeakDb, a.GainDb, a.SampleRate, format == "fuz" ? l.Text : "", TrimKey(l), "v1") + (SoftenAtExport(p, l) is { Length: > 0 } sk ? "|sp:" + sk : ""));
+        var key = Hash(string.Join("|", src, File.GetLastWriteTimeUtc(src).Ticks, new FileInfo(src).Length, format, a.Normalize, a.TargetLufs, a.PeakDb, a.GainDb, a.SampleRate, format is "fuz" or "lip" or "ppalip" ? l.Text : "", TrimKey(l), "v1") + (SoftenAtExport(p, l) is { Length: > 0 } sk ? "|sp:" + sk : ""));
         var outPath = Path.Combine(cache, key + "." + format);
         if (File.Exists(outPath)) return outPath;
         var workRoot = Path.Combine(Path.GetTempPath(), "dbvo");
@@ -746,6 +872,8 @@ public static partial class GruntService
         var plain = work.File("a.wav");
         if (HasTrim(l)) await TrimmedAsync(tools, input, l, plain, a.SampleRate, ct);
         else await tools.ToWavAsync(input, plain, a.SampleRate, false, 0, ct);
+        // PPA: silence trimmed off both ends (-50 dB; 1 ms kept before the sound, 5 ms after), as PPA's own sounds are.
+        if (format is "ppawav" or "ppalip") await TrimSilenceAsync(tools, plain, work, ct);
         if (SoftenAtExport(p, l) is { Length: > 0 } soften)
         {
             try { await Audio.PeakSoftener.ApplyAsync(plain, plain, soften, tools, ct); }
@@ -789,6 +917,22 @@ public static partial class GruntService
                 File.WriteAllBytes(made, FuzFile.Build(lip, File.ReadAllBytes(xwm)));
                 break;
             }
+            case "lip":
+            case "ppalip":
+            {
+                // A .lip next to a WAV (DDF WAV packs, PPA's expression system): made from the same processed audio.
+                var text = Naming.SpokenText.StripTags(l.Text).Trim();
+                if (text.Length == 0) throw new ToolException("A .lip needs the line's text.");
+                made = work.File("c.lip");
+                await tools.MakeLipAsync(wav, work.File("r.wav"), made, text, ct);
+                break;
+            }
+            case "ppawav":
+            case "cleanwav":
+                // Only fmt and data, as PPA's own sounds (no LIST/INFO chunk ffmpeg adds).
+                made = work.File("c.wav");
+                Audio.WavFile.Read(wav).Write(made);
+                break;
             default: made = wav; break;
         }
         File.Copy(made, outPath + ".tmp", true);
@@ -796,10 +940,30 @@ public static partial class GruntService
         return outPath;
     }
 
+    /// <summary>Cuts silence (below -50 dB) off both ends of a WAV, keeping 1 ms before the sound and 5 ms after it. Leaves the file as it is when nothing would remain.</summary>
+    public static async Task TrimSilenceAsync(ExternalTools tools, string wav, WorkFolder work, CancellationToken ct)
+    {
+        var outWav = work.File("s.wav");
+        const string Side = "silenceremove=start_periods=1:start_threshold=-50dB:start_silence={0}";
+        var af = string.Format(CultureInfo.InvariantCulture, Side, "0.001") + ",areverse," + string.Format(CultureInfo.InvariantCulture, Side, "0.005") + ",areverse";
+        var r = await ExternalTools.RunAsync(tools.FfmpegPath, new[] { "-y", "-hide_banner", "-loglevel", "error", "-i", wav, "-af", af, "-acodec", "pcm_s16le", "-map_metadata", "-1", outWav }, ct);
+        if (r.ExitCode != 0 || !File.Exists(outWav)) throw new ToolException("ffmpeg couldn't trim the silence: " + r.StdErr.Trim().Split('\n').LastOrDefault());
+        if ((ProbeWavHeader(outWav)?.Seconds ?? 0) < 0.02) return; // all silence: keep the file as it was
+        File.Copy(outWav, wav, true);
+    }
+
     public static string Report(GruntProject p, GruntCatalog cat, GruntExportPlan plan, ExportResult r)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"Player Grunts export · {p.Name} · {GruntTargets.Name(p.Target)}{(p.Target == GruntTargets.Pcht && p.Pcht.Multi ? " (Multi Voice Packs)" : "")}");
+        string mode = p.Target switch
+        {
+            GruntTargets.Pcht => p.Pcht.Multi ? " (Multi Voice Packs)" : "",
+            GruntTargets.Ddf => p.Ddf.Mode switch { "voicetype" => " (NPC voice by voice type)", "npc" => " (NPC voice by NPC)", _ => " (player voice)" },
+            GruntTargets.Ppa => p.Ppa.Who == "npc" ? " (NPC voice)" : " (player voice)",
+            GruntTargets.Ostim => p.Ostim.Who switch { "player" => " (the player automatically)", "npcs" => " (NPCs by voice type, ID or race)", _ => " (picked in OStim's menu)" },
+            _ => "",
+        };
+        sb.AppendLine($"Player Grunts export · {p.Name} · {GruntTargets.Name(p.Target)}{mode}");
         sb.AppendLine($"{DateTime.Now:yyyy-MM-dd HH:mm} → {p.OutputFolder}");
         sb.AppendLine();
         var audio = plan.Files.Where(f => f.Kind == "audio").ToList();
@@ -807,7 +971,7 @@ public static partial class GruntService
         sb.AppendLine($"Events with audio: {events}");
         sb.AppendLine($"Audio files written: {audio.Count} ({audio.Select(f => f.Line!.Id).Distinct().Count()} lines, {r.Converted} converted this time)");
         var parts = plan.Files.Where(f => f.Kind == "audio" && cat.Events.Any(e => e.Id == f.EventId && e.Kind == "slots")).Select(f => f.Line!.Id).Distinct().Count();
-        if (parts > 0) sb.AppendLine($"Shout parts: {parts}");
+        if (parts > 0) sb.AppendLine(p.Target is GruntTargets.Ddf or GruntTargets.Ostim ? $"Dialogue lines voiced: {parts}" : $"Shout parts: {parts}");
         if (p.Target == GruntTargets.Pcht)
         {
             var extra = p.Events.Where(kv => cat.Events.Any(e => e.Id == kv.Key && e.Kind == "pool")).Sum(kv => Math.Max(0, kv.Value.Lines.Count - cat.Events.First(e => e.Id == kv.Key).BaseSlots));
@@ -815,10 +979,17 @@ public static partial class GruntService
         }
         foreach (var pl in plan.Plugins)
             sb.AppendLine($"Plugin: {pl.FileName} ({(pl.Overrides > 0 ? pl.Overrides + " sound descriptor overrides" : pl.NewRecords + " new records")}; masters {string.Join(", ", pl.Masters)}; ESL-flagged; checked)");
+        foreach (var f in plan.Files.Where(f => f.Kind == "plugin")) sb.AppendLine($"Plugin: {f.Rel}{(p.Target == GruntTargets.Ostim ? " (ESL-flagged; read back and checked)" : "")}");
         foreach (var f in plan.Files.Where(f => f.Kind == "ini")) sb.AppendLine($"FormList Manipulator: {f.Rel}");
+        foreach (var f in plan.Files.Where(f => f.Kind == "config")) sb.AppendLine($"{GruntTargets.Short(p.Target)} file: {f.Rel}");
+        foreach (var f in plan.Files.Where(f => f.Kind == "skypatcher")) sb.AppendLine($"SkyPatcher: {f.Rel}");
+        foreach (var b in plan.Files.Where(f => f.Bsa != null).GroupBy(f => f.Bsa!)) sb.AppendLine($"BSA: {b.Key} ({b.Count()} files)");
+        var lips = plan.Files.Count(f => f.Kind == "lip");
+        if (lips > 0) sb.AppendLine($".lip files: {lips - r.LipsLeftOut}{(r.LipsLeftOut > 0 ? $" ({r.LipsLeftOut} left out: no speech found in the audio)" : "")}");
         var subs = plan.Files.Count(f => f.Kind == "subtitle");
         if (subs > 0) sb.AppendLine($"Subtitle files: {subs}");
         if (r.Removed > 0) sb.AppendLine($"Old files of this project removed: {r.Removed}");
+        if (r.NotRemoved.Count > 0) sb.AppendLine($"Old files that couldn't be removed (in use; tried again next export): {r.NotRemoved.Count}, e.g. {r.NotRemoved[0]}");
         sb.AppendLine($"Loudness: {(p.Audio.Normalize ? $"{p.Audio.TargetLufs:0.#} LUFS, peaks under {p.Audio.PeakDb:0.#} dBTP" : "unchanged")}{(Math.Abs(p.Audio.GainDb) > 0.01 ? $", {p.Audio.GainDb:+0.#;-0.#} dB" : "")}; format {p.Audio.Format.ToUpperInvariant()}, {p.Audio.SampleRate} Hz mono");
         if (plan.Notes.Count > 0) { sb.AppendLine(); sb.AppendLine("Notes:"); foreach (var n in plan.Notes) sb.AppendLine("- " + n); }
         var warns = plan.Issues.Where(i => i.Severity == "warning").ToList();

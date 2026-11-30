@@ -41,7 +41,7 @@ public sealed partial class Backend
         // Opening a page brings it up to date (patch.sync) and reads around it: not something the user did, and undoing it
         // would only make the page sync again (Ctrl+Z would never get past it).
         if (a is "sync" or "sharedFiles" or "staleExports" or "fixConflicts" or "health" or "voices" or "models" or "stsModels" or "subscription") return false;
-        foreach (var bad in new[] { "delete", "Delete", "reverb", "effect", "record", "export", "Export", "generate", "build", "Build", "discard", "commit", "try", "scan", "qa", "measure", "whisper", "Whisper", "open", "Open", "pick", "backup", "restore", "Restore", "library", "settings" })
+        foreach (var bad in new[] { "delete", "Delete", "reverb", "effect", "record", "export", "Export", "generate", "Generate", "build", "Build", "discard", "commit", "try", "scan", "qa", "measure", "whisper", "Whisper", "open", "Open", "pick", "backup", "restore", "Restore", "library", "settings" })
             if (m.Contains(bad, StringComparison.Ordinal)) return false;
         return true;
     }
@@ -53,6 +53,13 @@ public sealed partial class Backend
             "mod" or "line1" => "Phase 1", "patch" or "line2" => "Phase 2", "revoice" => "NPC Revoice", "books" => "Voiced Books",
             "grunts" => "Player Grunts", "fomod" => "FOMOD", "voice" => "Voice pack", "takes" => "Takes", _ => "Edit",
         };
+        // Plain names for the OStim voice actions.
+        var plain = m switch
+        {
+            "grunts.ostimLine" => "OStim line", "grunts.ostimGroup" => "OStim group", "grunts.importOstim" => "OStim import", "grunts.ostimRenumber" => "OStim form IDs",
+            "grunts.ppaGroup" => "PPA group", _ => null,
+        };
+        if (plain != null) return $"{area}: {plain}";
         var action = m.Contains('.') ? m[(m.IndexOf('.') + 1)..] : m;
         // camelCase → words: bulkMark → bulk mark
         action = System.Text.RegularExpressions.Regex.Replace(action, "([a-z])([A-Z])", "$1 $2").ToLowerInvariant();
@@ -147,6 +154,7 @@ public sealed partial class Backend
         // Projects kept in memory are read again from the restored files.
         lock (_patches) _patches.Clear();
         lock (_gr) _gr.Clear();
+        DdfForget(); // copies of DDF packs come back from the restored files too
         lock (_rv) _rv.Clear();
         lock (_bk) _bk.Clear();
         return new { undone = steps.Select(x => x.Label).ToList(), left = _undo.Count };

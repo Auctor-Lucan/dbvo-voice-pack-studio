@@ -1,0 +1,2 @@
+Version 12.1.1
+- DDF: a Female or Male voice hides the lines only the other sex says (from each line's speaker and sex conditions, and for player voices the playerSex condition), so they are not voiced, counted or exported. Both shows every line; NPCs by voice type show every line.

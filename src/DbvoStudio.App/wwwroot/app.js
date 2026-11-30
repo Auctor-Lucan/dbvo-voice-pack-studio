@@ -156,13 +156,13 @@ toolsBtn.addEventListener('click', () => popupMenu(toolsBtn, [
   { label: 'WAV to LIP Tool', sub: 'Whisper listens to WAV files and makes matching .lip files', onclick: () => go('wavlip') },
   { label: 'NPC Revoice Tool', sub: 'Replace NPC voice files in any mod', onclick: () => go('revoices') },
   { label: 'Voiced Books Tool', sub: 'Narrate books, letters and journals for Voiced Books of Skyrim', onclick: () => go('books') },
-  { label: 'Player Grunts Tool', title: 'Import, edit or create player voice packs for PC Head Tracking (and Multiple Voice Packs) and Smart Player Voice System (SPVS)',
-    sub: h('div', 'Import, edit or create voice packs for:', h('ul.menu-list', h('li', 'PC Head Tracking (and Multiple Voice Packs)'), h('li', 'Smart Player Voice System (SPVS)'))), onclick: () => go('grunts') },
+  { label: 'Player Grunts Tool', title: 'Import, edit or create voice packs for PC Head Tracking (and Multiple Voice Packs), Smart Player Voice System (SPVS), Dynamic Dialogue Framework (DDF), Penetration Physics (PPA) and OStim Standalone voice sets',
+    sub: h('div', 'Import, edit or create voice packs for:', h('ul.menu-list', h('li', 'PC Head Tracking (and Multiple Voice Packs)'), h('li', 'Smart Player Voice System (SPVS)'), h('li', 'Dynamic Dialogue Framework (DDF)'), h('li', 'Penetration Physics (PPA)'), h('li', 'OStim Standalone voice sets'))), onclick: () => go('grunts') },
 ]));
 
 // ---- background jobs (generation, .fuz, FOMOD, WAV to LIP)
 const jobEl = document.getElementById('job');
-const LABEL = { fuz: 'Building .fuz', fomod: 'Building FOMOD', wavlip: 'WAV to LIP', generate: 'Generating', import: 'Importing', qa: 'Checking takes', 'revoice-qa': 'Checking takes', 'grunts-export': 'Exporting voice pack', 'grunts-measure': 'Measuring loudness', 'grunts-whisper': 'Whisper subtitles', variants: 'Making variants', variantsPack: 'Building the Variants Pack' };
+const LABEL = { fuz: 'Building .fuz', fomod: 'Building FOMOD', wavlip: 'WAV to LIP', generate: 'Generating', import: 'Importing', qa: 'Checking takes', 'revoice-qa': 'Checking takes', 'grunts-export': 'Exporting voice pack', 'grunts-measure': 'Measuring loudness', 'grunts-whisper': 'Whisper subtitles', 'grunts-bulk': 'Generating takes', variants: 'Making variants', variantsPack: 'Building the Variants Pack' };
 // Progress reports can arrive a moment after the job has finished (they travel separately); one of those must not
 // bring back the job bar and keep buttons disabled.
 let lastDone = null;
@@ -179,6 +179,7 @@ on('progress', (p) => {
   // Check takes: the count is always shown once checking starts; where Whisper runs and the speed go in the tooltip.
   const label = qa
     ? (p.done === 0 && p.message ? `${p.message} · 0/${p.total}` : `Checking takes ${p.done.toLocaleString()}/${p.total.toLocaleString()}${p.rate ? ` · ${p.rate}/s` : ''}`)
+    : p.kind === 'grunts-bulk' && p.stopping ? p.message // "Stopping: waiting for N request(s) already sent"
     : `${(p.kind === 'fomod' || p.kind === 'revoice') && p.message ? p.message : LABEL[p.kind] || 'Working'}${p.kind === 'revoice' || !p.total ? '…' : ` ${(p.done || 0).toLocaleString()}/${p.total.toLocaleString()}`}`;
   jobEl.querySelector('.job-label').textContent = label + (p.failed ? ` · ${p.failed} failed` : '');
   jobEl.title = [qa && p.device ? p.device + (p.rate ? ` · ${p.rate} takes per second` : '') : null, p.current || null].filter(Boolean).join('\n');
@@ -226,6 +227,9 @@ on('jobDone', async (d) => {
     if (v === 'open') rpc('open.path', { path: r.archive || r.staging });
   } else if (d.kind === 'grunts-measure' || d.kind === 'grunts-whisper') {
     if (d.message) toast(d.message, !d.ok);
+  } else if (d.kind === 'grunts-bulk') {
+    // The project's page shows the result itself (with the failed lines); elsewhere a note.
+    if (!d.shown && d.message) toast(d.message, !d.ok && !d.cancelled);
   } else if (d.kind === 'variantsPack' && d.ok && d.report) {
     const r = d.report;
     const v = await modal('Variants Pack built', [

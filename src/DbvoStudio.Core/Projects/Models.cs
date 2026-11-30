@@ -29,6 +29,12 @@ public sealed class AppSettings
     public string PchtFolder { get; set; } = "";
     /// <summary>Player Grunts Tool: the installed Smart Player Voice System folder (holds SmartPlayerVoiceSystem.esp and SKSE\Plugins\AudioUtil).</summary>
     public string SpvsFolder { get; set; } = "";
+    /// <summary>Player Grunts Tool: a folder searched for DDF packs (TMSDynamicDialogue\Packs): a mod, the MO2 mods folder or Data. Read only.</summary>
+    public string DdfFolder { get; set; } = "";
+    /// <summary>Player Grunts Tool: the PPA install or the MO2 mods folder (AccuratePenetration.dll, other voice configs). Read only.</summary>
+    public string PpaFolder { get; set; } = "";
+    /// <summary>Player Grunts Tool: the OStim Standalone mod (OStim.esp) or the MO2 mods folder (other voice sets). Read only.</summary>
+    public string OStimFolder { get; set; } = "";
     public List<ReferenceSet> References { get; set; } = new();
     public AiProviderSettings AiProvider { get; set; } = new();
     public LocalEngineSettings LocalEngines { get; set; } = new();

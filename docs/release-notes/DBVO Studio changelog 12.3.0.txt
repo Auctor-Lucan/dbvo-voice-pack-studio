@@ -1,0 +1,6 @@
+Version 12.3.0
+- New in the Player Grunts Tool: OStim voices. Each voice becomes its own small ESL mod for OStim Standalone, with its own voice type, sounds (moans at four excitement steps, muffled moans, climax, spank and wash reactions), dialogue (talk at four excitement steps, comments after climax, after the scene), the OStim voice set file, WAVs and .fuz files with lip sync. Use it when picked in OStim's menu, for your player automatically, or for NPCs by voice type, NPC ID or race (optionally given the voice through SkyPatcher).
+- OStim voices keep their record IDs and .fuz names between exports, so an updated voice keeps its files; Renumber tidies them on request. Removed lines and groups can be restored. A line whose text changed after it got audio is marked.
+- Import an existing OStim voice set as a starting point: only that voice's own files and lines come along, with a note on what could not be carried over and that the audio belongs to its author.
+- Effects and Soften peaks on an imported take now go on a copy inside the project; files in other mods are never changed (all kinds of pack).
+- PPA groups you remove can be restored.

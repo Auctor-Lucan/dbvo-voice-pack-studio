@@ -27,19 +27,21 @@ public class GruntExtrasTests
     }
 
     [Fact]
-    public async Task Reverb_toggle_changes_the_file_and_restores_the_original()
+    public async Task Reverb_toggle_changes_the_projects_own_file_and_restores_the_original()
     {
         var dir = TempDir();
-        var wav = Path.Combine(dir, "01.wav");
+        var proj = Path.Combine(dir, "proj");
+        Directory.CreateDirectory(Path.Combine(proj, "audio"));
+        var wav = Path.Combine(proj, "audio", "01.wav"); // a recording or take of the project (inside its folder)
         Tone().Write(wav);
         var orig = File.ReadAllBytes(wav);
         var p = new GruntProject();
-        var a = new GruntLine { Source = wav, Origin = "import" };
-        var b = new GruntLine { Source = wav, Origin = "import" };
+        var a = new GruntLine { Source = wav, Origin = "record" };
+        var b = new GruntLine { Source = wav, Origin = "record" };
         GruntService.State(p, "e1").Lines.Add(a);
         GruntService.State(p, "e2").Lines.Add(b);
-        var proj = Path.Combine(dir, "proj");
         await GruntService.SetReverbAsync(p, a, proj, true, null);
+        Assert.Equal(wav, a.Source); // changed in place
         Assert.True(a.Reverb && b.Reverb);
         Assert.NotEqual(orig, File.ReadAllBytes(wav));
         Assert.Equal(1.0, a.DurationSeconds, 2);
@@ -56,6 +58,55 @@ public class GruntExtrasTests
         GruntService.State(p, "e2").Lines.Clear();
         GruntService.ReleaseReverb(p, a, proj);
         Assert.Equal(orig, File.ReadAllBytes(wav));
+        Directory.Delete(dir, true);
+    }
+
+    [Fact]
+    public async Task An_effect_on_a_file_outside_the_project_goes_on_a_copy_and_never_changes_the_original()
+    {
+        var dir = TempDir();
+        var ext = Path.Combine(dir, "Some Mod", "Sound", "fx");
+        Directory.CreateDirectory(ext);
+        var wav = Path.Combine(ext, "moan 01.wav"); // an imported take: another mod's file
+        Tone().Write(wav);
+        var orig = File.ReadAllBytes(wav);
+        var stamp = File.GetLastWriteTimeUtc(wav);
+        var proj = Path.Combine(dir, "proj");
+        var p = new GruntProject();
+        var a = new GruntLine { Source = wav, Origin = "import" };
+        var b = new GruntLine { Source = wav, Origin = "import" };
+        GruntService.State(p, "e1").Lines.Add(a);
+        GruntService.State(p, "e2").Lines.Add(b);
+
+        await GruntService.SetReverbAsync(p, a, proj, true, null);
+        Assert.Equal(orig, File.ReadAllBytes(wav));
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(wav));
+        Assert.StartsWith(Path.Combine("audio", "copies"), a.Source);
+        Assert.Equal(a.Source, b.Source); // every line that used the file follows
+        var copy = Path.Combine(proj, a.Source);
+        Assert.NotEqual(orig, File.ReadAllBytes(copy));
+        Assert.True(GruntService.IsInsideFolder(copy, proj));
+
+        // Another effect, then off: the copy gets its original back; the other mod's file is never written.
+        await GruntService.SetEffectAsync(p, a, proj, "inner", null);
+        await GruntService.SetEffectAsync(p, a, proj, null, null);
+        Assert.Equal(orig, File.ReadAllBytes(copy));
+        Assert.Equal(orig, File.ReadAllBytes(wav));
+
+        // Soften peaks alone on another outside file: a copy as well.
+        var wav2 = Path.Combine(ext, "moan 02.wav");
+        Tone().Write(wav2);
+        var orig2 = File.ReadAllBytes(wav2);
+        var c = new GruntLine { Source = wav2, Origin = "import" };
+        GruntService.State(p, "e3").Lines.Add(c);
+        await GruntService.SetEffectAsync(p, c, proj, null, null, soften: true);
+        Assert.Equal(orig2, File.ReadAllBytes(wav2));
+        Assert.True(c.Soften);
+        Assert.NotEqual(wav2, c.Source);
+        // Two copies of one file never share a name (a copy may already carry an effect).
+        Assert.NotEqual(GruntService.OwnCopy(wav, proj), GruntService.OwnCopy(wav, proj));
+        Assert.False(GruntService.IsInsideFolder(wav, proj));
+        Assert.False(GruntService.IsInsideFolder(Path.Combine(dir, "proj2", "x.wav"), proj)); // a sibling with the same start
         Directory.Delete(dir, true);
     }
 

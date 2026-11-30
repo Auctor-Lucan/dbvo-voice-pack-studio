@@ -809,6 +809,18 @@ mark.ins { background: color-mix(in srgb, var(--ok) 35%, transparent); color: in
 .gr-tile { position: relative; border: 1px solid var(--line); border-left: 3px solid var(--line); background: var(--panel); border-radius: 6px; padding: 7px 9px 7px 9px; cursor: pointer; min-width: 0; display: flex; flex-direction: column; gap: 3px; min-height: 52px; }
 .gr-tile:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
 .gr-tile.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.gr-tile.bulkable { user-select: none; } /* DDF and PPA: Shift+click selects blocks, not text */
+.gr-tile.multi { border-color: color-mix(in srgb, var(--accent) 75%, var(--line)); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.gr-tile.multi::after { content: '✓'; position: absolute; top: 3px; right: 6px; font-size: 11px; color: var(--accent); }
+.gr-tile.multi .gr-play { margin-right: 10px; }
+.gr-bulk-sel { display: inline-flex; align-items: center; gap: 2px; }
+.gr-bulk-preview { min-height: 22px; }
+.gr-bulk-sample { font-size: 12px; white-space: normal; word-break: break-word; }
+.gr-ddf-saidrow { padding: 2px 0 2px 0; }
+.gr-said-lbl { font-size: 11px; color: var(--dim); width: 34px; flex: none; padding-top: 4px; text-align: right; }
+.gr-ddf-said { font-size: 12.5px; color: var(--link); }
+.gr-ddf-text.compact:not(:focus) { height: 1.35em; box-sizing: content-box; white-space: nowrap; text-overflow: ellipsis; }
+.gr-ppa-prompts > summary { cursor: pointer; padding: 2px 0; }
 .gr-tile.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--bg)); }
 .gr-tile-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .gr-tile-top .badge { font-size: 10px; line-height: 15px; padding: 0 5px; }
@@ -850,6 +862,18 @@ mark.ins { background: color-mix(in srgb, var(--ok) 35%, transparent); color: in
 .gr-custom-list { display: flex; flex-direction: column; gap: 6px; max-height: 42vh; overflow: auto; }
 .gr-custom-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
 .gr-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+/* DDF: a dialogue line (its text, editable in your copy) above its audio */
+.gr-ddf-slot { display: flex; flex-direction: column; gap: 3px; padding: 4px 0 6px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+.gr-ddf-slot > .row input[type=text] { padding: 3px 6px; font-size: 12px; min-width: 0; }
+.gr-ddf-slot > .row .dim { font-size: 12.5px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.gr-ddf-text { flex: 1; min-width: 0; resize: none; overflow: hidden; padding: 3px 6px; font: inherit; font-size: 12.5px; line-height: 1.35; }
+.banner.compact { padding: 4px 10px; font-size: 12px; }
+/* PPA: a group's preset settings */
+.gr-ppa { border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
+.gr-ppa summary { cursor: pointer; }
+.gr-ppa input[type=number], .gr-ppa input[type=text], .gr-ppa select { padding: 3px 6px; font-size: 12px; }
+.gr-ppa .chip { font-size: 11.5px; }
+.gr-ppa-trigger { border: 1px dashed var(--line); border-radius: 6px; padding: 5px 7px; display: flex; flex-direction: column; gap: 4px; }
 .gr-form .span2 { grid-column: span 2; }
 .gr-smallrow { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-bottom: 10px; }
 .gr-smallrow .gr-cat { margin-bottom: 0; }

@@ -1,0 +1,7 @@
+Version 12.2.0
+- Player Grunts Tool, DDF and PPA: bulk tagging. Pick the whole project, one dialogue pack, a topic or group, what is on screen, or topics picked with Ctrl+click and Shift+click, then add a [tag] at the start (or merged into the leading tag), add one at the end, remove a tag, find and replace, or go back to the subtitle. A preview shows before and after; each bulk change is one undo step.
+- DDF lines have their own spoken text (the Says box), starting as the subtitle without {partnerName}. When a line in your copy gets new words, the spoken text follows, or the line is marked as saying older words.
+- Bulk generation at the same levels: one take for every line without audio (or redo them), with stability, speed, seed and Leading tags as context (from Global Settings). Generate shows the takes, characters billed and credits first and confirms before anything is sent. Cancel lets requests already sent finish and keeps their takes; the job stops after 3 failures in a row; the result lists failed lines and offers Retry the failed ones.
+- While a bulk job runs, changes that would throw away paid takes (voice sex, packs, copies, removing lines or groups) are refused, and every take is checked again just before it is sent.
+- PPA groups get text-to-speech prompts and a number of takes to make.
+- The DDF folder notice can be closed.

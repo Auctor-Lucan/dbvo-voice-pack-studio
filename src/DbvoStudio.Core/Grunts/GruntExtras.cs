@@ -75,6 +75,15 @@ public static partial class GruntService
         var fx = effectId == null ? null : Effects.Find(EffectsOf(p), effectId) ?? throw new InvalidOperationException("That effect preset doesn't exist any more.");
         if (!src.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Effects and Soften peaks work on WAV files; this line is {Path.GetExtension(src).TrimStart('.').ToUpperInvariant()}. Replace it with a WAV (⋯ → Replace the file) first.");
+        // A file outside the project (an imported take: another mod, Downloads…) is never changed: the effect goes on a copy in
+        // the project folder, and every line that used the file now uses the copy.
+        if (!IsInsideFolder(src, projectFolder))
+        {
+            var rel = OwnCopy(src, projectFolder);
+            foreach (var l in same) l.Source = rel;
+            src = SourcePath(line, projectFolder);
+            original = ReverbOriginal(projectFolder, src);
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(original)!);
         File.Copy(src, original, true);
         try
@@ -87,6 +96,33 @@ public static partial class GruntService
         var stamp = Stamp(src);
         foreach (var l in same) { l.Reverb = fx != null; l.EffectId = fx?.Id ?? ""; l.Soften = newSoften; l.ReverbStamp = stamp; l.DurationSeconds = seconds; l.Lufs = null; l.PeakDb = null; }
         return seconds;
+    }
+
+    /// <summary>Whether a path is inside a folder (the folder itself or below it).</summary>
+    public static bool IsInsideFolder(string path, string folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return false;
+        var f = Path.GetFullPath(folder).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        return Path.GetFullPath(path).StartsWith(f, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// A new copy of a file from outside the project in its own audio folder (audio\copies).
+    /// Returns the path relative to the project folder. The file itself is only read.
+    /// </summary>
+    public static string OwnCopy(string src, string projectFolder)
+    {
+        var name = Path.GetFileNameWithoutExtension(src);
+        var safe = new string(name.Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' ? c : '_').ToArray());
+        if (safe.Length > 40) safe = safe[..40];
+        var stem = Path.Combine("audio", "copies", Hash(Path.GetFullPath(src).ToLowerInvariant())[..10] + "-" + safe);
+        var rel = stem + Path.GetExtension(src).ToLowerInvariant();
+        // A copy made earlier may carry an effect by now: a new copy every time, never one in use.
+        for (int i = 2; File.Exists(Path.Combine(projectFolder, rel)); i++) rel = $"{stem}-{i}{Path.GetExtension(src).ToLowerInvariant()}";
+        var dest = Path.Combine(projectFolder, rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        File.Copy(src, dest, false);
+        return rel;
     }
 
     /// <summary>8.2.0's reverb toggle: on = the project's default effect.</summary>
@@ -287,9 +323,15 @@ public static partial class GruntService
         var sb = new StringBuilder();
         sb.Append("# DBVO Studio · Player Grunts Tool · ").Append(p.Name).Append(" · subtitles\r\n");
         sb.Append("# Edit the text between the quotes, save, and go back to DBVO Studio: the changes are read in.\r\n");
-        sb.Append(p.Target == GruntTargets.Spvs
-            ? $"# The export writes each subtitle as a .toml next to its audio file (language: {p.Spvs.SubtitleLanguage}).\r\n"
-            : "# PC Head Tracking shows no subtitles; the text is kept with the line (and gives .fuz files their lip sync).\r\n");
+        sb.Append(p.Target switch
+        {
+            GruntTargets.Spvs => $"# The export writes each subtitle as a .toml next to its audio file (language: {p.Spvs.SubtitleLanguage}).\r\n",
+            GruntTargets.Pcht => "# PC Head Tracking shows no subtitles; the text is kept with the line (and gives .fuz files their lip sync).\r\n",
+            GruntTargets.Ddf => "# DDF shows the dialogue pack's own text; change it in your copy of the pack. The text here is only kept with the line.\r\n",
+            GruntTargets.Ppa => "# PPA shows no subtitles; the text is kept with the line (and gives the optional .lip files their lip sync).\r\n",
+            GruntTargets.Ostim => "# OStim voices: a dialogue line's subtitle is its written line (change it in the event panel). The text here is only kept with the audio.\r\n",
+            _ => "\r\n",
+        });
         sb.Append("# Keep the IDs on the left as they are. \\\" is a quote, \\n a new line.\r\n");
         foreach (var ev in cat.Events)
         {
@@ -336,7 +378,9 @@ public static partial class GruntService
         int done = 0;
         await Parallel.ForEachAsync(jobs, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 6), CancellationToken = ct }, async (f, token) =>
         {
-            made[f.Line!.Id + "|" + f.Format] = await ConvertAsync(p, f.Line!, f.Format, projectFolder, cache, tools, token);
+            // A .lip that can't be made (a moan without phonemes) is left out; every other failure stops the export.
+            try { made[f.Line!.Id + "|" + f.Format] = await ConvertAsync(p, f.Line!, f.Format, projectFolder, cache, tools, token); }
+            catch (ToolException) when (f.Kind == "lip") { }
             progress?.Report((Interlocked.Increment(ref done), jobs.Count, "Converting " + Leaf(f.Rel)));
         });
         return new Dictionary<string, string>(made);

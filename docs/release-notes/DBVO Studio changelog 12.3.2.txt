@@ -1,0 +1,2 @@
+Version 12.3.2
+- Fixed: after the Studio library was moved to another folder, a reference set added before the move could no longer be found, and Phase 2 quietly stopped omitting its lines. Those lines showed as missing (or got takes) although players already have them. The Studio now finds reference sets and Phase 1 mod files in the library's current folder. Open an affected patch once and its lines are omitted again.

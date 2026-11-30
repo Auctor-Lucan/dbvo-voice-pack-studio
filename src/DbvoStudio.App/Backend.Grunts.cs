@@ -32,7 +32,15 @@ public sealed partial class Backend
 
     private string? GrModFolder(string target)
     {
-        var f = target == GruntTargets.Spvs ? _settings.SpvsFolder : _settings.PchtFolder;
+        var f = target switch
+        {
+            GruntTargets.Pcht => _settings.PchtFolder,
+            GruntTargets.Spvs => _settings.SpvsFolder,
+            GruntTargets.Ddf => _settings.DdfFolder,
+            GruntTargets.Ppa => _settings.PpaFolder,
+            GruntTargets.Ostim => _settings.OStimFolder,
+            _ => "",
+        };
         return !string.IsNullOrWhiteSpace(f) && Directory.Exists(f) ? f : null;
     }
 
@@ -52,9 +60,12 @@ public sealed partial class Backend
     private static string FilesStamp(string? folder, string target)
     {
         if (folder == null) return "";
-        var files = target == GruntTargets.Spvs
-            ? new[] { Path.Combine(folder, GruntCatalogs.SpvsPlugin), Path.Combine(folder, GruntCatalogs.SpvsShoutPlugin), Path.Combine(folder, "SKSE", "Plugins", "AudioUtil", "config", "SPVS_FemaleCustom01.toml") }
-            : new[] { Path.Combine(folder, GruntCatalogs.PchtPlugin), Path.Combine(folder, GruntCatalogs.PchtPatchPlugin) };
+        var files = target switch
+        {
+            GruntTargets.Spvs => new[] { Path.Combine(folder, GruntCatalogs.SpvsPlugin), Path.Combine(folder, GruntCatalogs.SpvsShoutPlugin), Path.Combine(folder, "SKSE", "Plugins", "AudioUtil", "config", "SPVS_FemaleCustom01.toml") },
+            GruntTargets.Pcht => new[] { Path.Combine(folder, GruntCatalogs.PchtPlugin), Path.Combine(folder, GruntCatalogs.PchtPatchPlugin) },
+            _ => Array.Empty<string>(), // DDF and PPA catalogs don't come from the installed mod's files
+        };
         return string.Join(",", files.Select(f => File.Exists(f) ? File.GetLastWriteTimeUtc(f).Ticks.ToString() : "-"));
     }
 
@@ -86,22 +97,63 @@ public sealed partial class Backend
                 return await Locked(() => _lib.LoadGruntProjects().Select(x => new
                 {
                     x.Id, x.Name, x.Target, x.Gender, x.UpdatedUtc, x.LastExportUtc, multi = x.Pcht.Multi, prefix = x.Pcht.Prefix, slot = x.Spvs.Slot,
-                    events = x.Events.Count(kv => kv.Value.Lines.Count > 0), lines = x.Events.Values.Sum(s => s.Lines.Count),
-                    total = GrCatalog(x.Target).Cat.Events.Count,
+                    ddfMode = x.Ddf.Mode, ddfPacks = x.Ddf.Packs.Count, ppaWho = x.Ppa.Who, ppaName = x.Ppa.PackName, ostimWho = x.Ostim.Who, ostimName = OStimCatalog.VoiceName(x),
+                    events = GrDone(x), lines = x.Events.Values.Sum(s => s.Lines.Count),
+                    total = x.Target == GruntTargets.Ddf ? GrCatalogFor(x).Cat.Events.Sum(e => e.Slots.Count) : GrCatalogFor(x).Cat.Events.Count,
                 }).ToList());
             case "grunts.create":
                 return await Locked(() =>
                 {
-                    var target = S(p, "target") == GruntTargets.Spvs ? GruntTargets.Spvs : GruntTargets.Pcht;
+                    var target = S(p, "target") switch
+                    {
+                        GruntTargets.Spvs => GruntTargets.Spvs,
+                        GruntTargets.Ddf => GruntTargets.Ddf,
+                        GruntTargets.Ppa => GruntTargets.Ppa,
+                        GruntTargets.Pcht => GruntTargets.Pcht,
+                        GruntTargets.Ostim => GruntTargets.Ostim,
+                        var t => throw new InvalidOperationException($"Unknown mod \"{t}\"."),
+                    };
+                    _ddfUsers = null;
                     var proj = new GruntProject { Name = S(p, "name", "Player voice").Trim(), Target = target, Gender = S(p, "gender", "female"), VoicePackId = S(p, "voicePackId") };
                     if (proj.Name.Length == 0) proj.Name = "Player voice";
-                    if (target == GruntTargets.Pcht)
+                    switch (target)
                     {
-                        proj.Pcht.Multi = B(p, "multi");
-                        proj.Pcht.FullName = proj.Name;
-                        proj.Pcht.Prefix = new string(proj.Name.Where(char.IsAsciiLetterOrDigit).ToArray());
+                        case GruntTargets.Pcht:
+                            proj.Pcht.Multi = B(p, "multi");
+                            proj.Pcht.FullName = proj.Name;
+                            proj.Pcht.Prefix = new string(proj.Name.Where(char.IsAsciiLetterOrDigit).ToArray());
+                            break;
+                        case GruntTargets.Spvs:
+                            proj.Spvs.Slot = S(p, "slot", proj.Gender == "male" ? "MaleCustom01" : "FemaleCustom01");
+                            break;
+                        case GruntTargets.Ddf:
+                            if (proj.Gender is not ("female" or "male" or "both")) proj.Gender = "female";
+                            proj.Ddf.Mode = S(p, "ddfMode") is "voicetype" or "npc" ? S(p, "ddfMode") : "player";
+                            proj.Ddf.Root = GruntService.DefaultRoot(proj, "Voice");
+                            proj.Ddf.VoiceProfile = proj.Ddf.Root + ".player";
+                            proj.Ddf.DisplayName = proj.Name;
+                            proj.Audio.Format = "fuz";
+                            break;
+                        case GruntTargets.Ppa:
+                            if (proj.Gender is not ("female" or "male" or "both")) proj.Gender = "female";
+                            proj.Ppa.Who = S(p, "ppaWho") == "npc" ? "npc" : "player";
+                            proj.Ppa.PackName = GruntService.DefaultRoot(proj);
+                            proj.Ppa.Sex = proj.Gender == "both" ? "any" : proj.Gender;
+                            proj.Audio.Format = "wav";
+                            proj.Audio.SampleRate = 44100;
+                            break;
+                        case GruntTargets.Ostim:
+                            // A voice type is female or male.
+                            if (proj.Gender is not ("female" or "male")) proj.Gender = "female";
+                            proj.Ostim.Who = S(p, "ostimWho") is "player" or "npcs" ? S(p, "ostimWho") : "mcm";
+                            proj.Ostim.VoiceName = proj.Name;
+                            proj.Ostim.Root = OStimCatalog.NameStem(proj);
+                            proj.Ostim.VoiceType = OStimCatalog.NameStem(proj) + "OStimVoice";
+                            // Sounds are WAV (44.1 kHz); dialogue lines are always .fuz (the export picks per file).
+                            proj.Audio.Format = "wav";
+                            proj.Audio.SampleRate = 44100;
+                            break;
                     }
-                    else proj.Spvs.Slot = S(p, "slot", proj.Gender == "male" ? "MaleCustom01" : "FemaleCustom01");
                     _lib.Save(proj);
                     lock (_gr) _gr[proj.Id] = proj;
                     return new { id = proj.Id };
@@ -111,11 +163,34 @@ public sealed partial class Backend
                 {
                     if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Press Cancel there first.");
                     var id = S(p, "id");
-                    _lib.Backup("before-delete-grunts", _settings.BackupsToKeep);
-                    lock (_gr) _gr.Remove(id);
+                    // Only a real project folder: the grunts folder also holds the DDF library (grunts\ddf) and custom events.
                     var dir = _lib.GruntsFolder(id);
+                    if (!GruntService.ValidProjectId(id) || !File.Exists(Path.Combine(dir, "project.json"))) throw new InvalidOperationException("That isn't a Player Grunts project.");
+                    _lib.Backup("before-delete-grunts", _settings.BackupsToKeep);
+                    // A file outside the project that still carries an effect (made before effects went on a copy) gets its
+                    // original back before the project's copies of the originals go with the folder.
+                    int restored = 0;
+                    try
+                    {
+                        var proj = LoadGr(id);
+                        var folder = GrFolder(proj);
+                        var outside = proj.Events.Values.SelectMany(s => s.Lines).Where(l => !GruntService.IsInsideFolder(GruntService.SourcePath(l, folder), folder))
+                            .GroupBy(l => GruntService.SourcePath(l, folder), StringComparer.OrdinalIgnoreCase).Where(g => g.Any(l => l.Reverb || l.Soften)).ToList();
+                        foreach (var g in outside)
+                        {
+                            // One file, however many lines use it: the other lines leave first, so the file isn't "still in use".
+                            var first = g.First(l => l.Reverb || l.Soften);
+                            foreach (var st in proj.Events.Values) st.Lines.RemoveAll(l => l != first && g.Contains(l));
+                            var before = GruntService.Stamp(g.Key);
+                            GruntService.ReleaseReverb(proj, first, folder);
+                            if (GruntService.Stamp(g.Key) != before) restored++;
+                        }
+                    }
+                    catch (Exception) { /* a project that can't be read has nothing to put back */ }
+                    lock (_gr) _gr.Remove(id);
+                    _ddfUsers = null;
                     if (Directory.Exists(dir)) Directory.Delete(dir, true); // the project's own recordings and caches; imported files stay where they are
-                    return true;
+                    return new { deleted = true, restored };
                 });
             case "grunts.get": return await Locked(() => GrDto(LoadGr(S(p, "id"))));
             case "grunts.save": return await Locked(() => GrSave(p));
@@ -124,14 +199,20 @@ public sealed partial class Backend
                 {
                     if (p.TryGetProperty("pchtFolder", out var pf) && pf.ValueKind == JsonValueKind.String) _settings.PchtFolder = pf.GetString()!.Trim();
                     if (p.TryGetProperty("spvsFolder", out var sf) && sf.ValueKind == JsonValueKind.String) _settings.SpvsFolder = sf.GetString()!.Trim();
+                    if (p.TryGetProperty("ddfFolder", out var df) && df.ValueKind == JsonValueKind.String) _settings.DdfFolder = df.GetString()!.Trim();
+                    if (p.TryGetProperty("ppaFolder", out var af) && af.ValueKind == JsonValueKind.String) _settings.PpaFolder = af.GetString()!.Trim();
+                    if (p.TryGetProperty("ostimFolder", out var of) && of.ValueKind == JsonValueKind.String) _settings.OStimFolder = of.GetString()!.Trim();
                     _lib.Save(_settings);
                     lock (_grCats) _grCats.Clear();
+                    DdfForget();
+                    _ppaState = null;
+                    _grPathsCache = null;
                     return S(p, "id") is { Length: > 0 } id ? GrDto(LoadGr(id)) : GrPaths();
                 });
             case "grunts.addFiles":
             {
                 var proj = LoadGr(S(p, "id"));
-                var (cat, _) = GrCatalog(proj.Target);
+                var (cat, _) = GrCatalogFor(proj);
                 var ev = cat.Events.FirstOrDefault(e => e.Id == S(p, "eventId")) ?? throw new InvalidOperationException("Event not found.");
                 var paths = Strings(p, "paths");
                 if (B(p, "dropped")) paths.AddRange(dropped);
@@ -165,7 +246,7 @@ public sealed partial class Backend
             case "grunts.importPack":
             {
                 var proj = LoadGr(S(p, "id"));
-                var (cat, _) = GrCatalog(proj.Target);
+                var (cat, _) = GrCatalogFor(proj);
                 var folder = S(p, "path");
                 if (!Directory.Exists(folder)) throw new InvalidOperationException("That folder doesn't exist.");
                 (int Files, int Events, List<string> Notes) r = default;
@@ -179,9 +260,24 @@ public sealed partial class Backend
                 {
                     var proj = LoadGr(S(p, "id"));
                     var from = LoadGr(S(p, "fromId"));
-                    int n = GruntService.ImportProject(proj, GrCatalog(proj.Target).Cat, from, GrCatalog(from.Target).Cat, GrFolder(from), GrFolder(proj));
+                    if (!GruntService.CanCopyBetween(from.Target, proj.Target))
+                        throw new InvalidOperationException($"Lines can't be copied from a {GruntTargets.Short(from.Target)} project into a {GruntTargets.Short(proj.Target)} project.");
+                    int groups = PpaCopyGroups(proj, from); // PPA: the other project's own groups come along
+                    if (proj.Target == GruntTargets.Ostim)
+                    {
+                        // OStim: the other project's groups and written lines (new IDs here) come along with their audio.
+                        var (og, ol, oa) = GruntService.OStimCopyFrom(proj, from, GrFolder(from), GrFolder(proj));
+                        groups += og;
+                        // Takes of sound groups by group; written lines never match by their IDs (each project has its own).
+                        var intoCat = GrCatalogFor(proj).Cat;
+                        var poolOnly = new GruntCatalog { Target = intoCat.Target, Events = intoCat.Events.Where(e => e.Kind == "pool").ToList() };
+                        int more = GruntService.ImportProject(proj, poolOnly, from, GrCatalogFor(from).Cat, GrFolder(from), GrFolder(proj));
+                        _lib.Save(proj);
+                        return new { added = oa + more, lines = ol, lineAudio = oa, takes = more, groups, project = GrDto(proj) };
+                    }
+                    int n = GruntService.ImportProject(proj, GrCatalogFor(proj).Cat, from, GrCatalogFor(from).Cat, GrFolder(from), GrFolder(proj));
                     _lib.Save(proj);
-                    return new { added = n, project = GrDto(proj) };
+                    return new { added = n, groups, project = GrDto(proj) };
                 });
             case "grunts.relink":
                 return await Locked(() =>
@@ -200,7 +296,7 @@ public sealed partial class Backend
                     var plan = GrPlan(proj);
                     return GrPlanDto(proj, plan);
                 });
-            case "grunts.export": return StartGrExport(p);
+            case "grunts.export": return await StartGrExport(p);
             case "grunts.custom":
                 return await Locked(() => GrCustom(p));
             case "grunts.recordTarget":
@@ -217,7 +313,7 @@ public sealed partial class Backend
             {
                 var proj = LoadGr(S(p, "id"));
                 var which = S(p, "which");
-                var path = which == "output" ? proj.OutputFolder : which == "mod" ? (GrModFolder(proj.Target) ?? "") : GrFolder(proj);
+                var path = which switch { "output" => proj.OutputFolder, "mod" => GrModFolder(proj.Target) ?? "", _ => GrFolder(proj) };
                 if (path.Length == 0 || !Directory.Exists(path)) throw new InvalidOperationException("That folder doesn't exist yet.");
                 OpenPath(path);
                 return true;
@@ -240,11 +336,22 @@ public sealed partial class Backend
     /// <summary>The installed-mod folders and their state (cached until a folder or its plugin changes: reading the plugin is slow).</summary>
     private object GrPaths()
     {
+        // PCHT and SPVS are read again only when their folders or files change; DDF and PPA keep their own change stamps.
         var sig = _settings.PchtFolder + "|" + _settings.SpvsFolder + "|" + FilesStamp(GrModFolder(GruntTargets.Pcht), GruntTargets.Pcht) + "|" + FilesStamp(GrModFolder(GruntTargets.Spvs), GruntTargets.Spvs);
-        if (_grPathsCache is { } c && c.Sig == sig) return c.Dto;
-        var dto = GrPathsRead();
-        _grPathsCache = (sig, dto);
-        return dto;
+        if (_grPathsCache is not { } c || c.Sig != sig) { c = (sig, GrPathsRead()); _grPathsCache = c; }
+        var (pc, pcm, pcs, sv, svs) = ((bool, bool, string, bool, string))c.Dto;
+        var (ddfOk, ddfState) = DdfFolderState();
+        var (ppaOk, ppaState) = PpaFolderState();
+        var (ostimOk, ostimState) = OStimFolderState();
+        List<string> ddfProblems;
+        try { ddfProblems = string.IsNullOrWhiteSpace(_settings.DdfFolder) && !Directory.Exists(DdfLibFolder) ? new() : DdfIndexNow().Problems.Take(30).ToList(); }
+        catch (Exception e) { ddfProblems = new() { e.Message }; }
+        return new
+        {
+            pchtFolder = _settings.PchtFolder, spvsFolder = _settings.SpvsFolder, pchtOk = pc, pchtMulti = pcm, pchtState = pcs, spvsOk = sv, spvsState = svs,
+            ddfFolder = _settings.DdfFolder, ddfOk, ddfState, ddfProblems, ppaFolder = _settings.PpaFolder, ppaOk, ppaState,
+            ostimFolder = _settings.OStimFolder, ostimOk, ostimState,
+        };
     }
 
     private object GrPathsRead()
@@ -268,28 +375,50 @@ public sealed partial class Backend
             var (cat, notes) = GrCatalog(GruntTargets.Spvs);
             spvsState = cat.Source == "installed" ? cat.SourceInfo.Split(" · ")[0] : notes.FirstOrDefault() ?? "Not an SPVS folder (no SKSE\\Plugins\\AudioUtil\\config\\SPVS_FemaleCustom01.toml).";
         }
-        return new { pchtFolder = _settings.PchtFolder, spvsFolder = _settings.SpvsFolder, pchtOk = pcht != null && pchtState.StartsWith("PC Head"), pchtMulti, pchtState, spvsOk = spvs != null && spvsState.StartsWith("SPVS"), spvsState };
+        return (pcht != null && pchtState.StartsWith("PC Head"), pchtMulti, pchtState, spvs != null && spvsState.StartsWith("SPVS"), spvsState);
+    }
+
+    /// <summary>How far a project is: events with audio (PCHT, SPVS, PPA); for DDF, lines with audio (a topic is done when every line is).</summary>
+    private int GrDone(GruntProject x)
+    {
+        if (x.Target != GruntTargets.Ddf) return x.Events.Count(kv => kv.Value.Lines.Count > 0);
+        var cat = GrCatalogFor(x).Cat;
+        return cat.Events.Sum(e => x.Events.TryGetValue(e.Id, out var st) ? e.Slots.Count(s => st.Lines.Any(l => l.Slot == s.Id)) : 0);
     }
 
     // ------------------------------------------------------------------ dto
 
     private object GrDto(GruntProject proj)
     {
-        var (cat, notes) = GrCatalog(proj.Target);
+        var (cat, notes) = GrCatalogFor(proj);
         var folder = GrFolder(proj);
         var voices = _lib.LoadVoicePacks();
+        var kind = GrKindDto(proj, cat);
         var events = cat.Events.Select(e =>
         {
             var st = proj.Events.TryGetValue(e.Id, out var s) ? s : null;
             var lines = st?.Lines ?? new List<GruntLine>();
             int missing = lines.Count(l => !File.Exists(GruntService.SourcePath(l, folder)));
             int need = e.Kind == "slots" ? e.Slots.Count : 0;
-            string status = st?.Skipped == true ? "skipped" : missing > 0 ? "broken" : lines.Count == 0 ? "empty" : e.Kind == "slots" ? (lines.Count >= need ? "full" : "partial") : "full";
+            // Slots: only lines on a slot the event has count (a DDF line whose entry was removed from your copy doesn't).
+            int have = e.Kind == "slots" ? lines.Count(l => e.Slots.Any(s => s.Id == l.Slot)) : lines.Count;
+            string status = st?.Skipped == true ? "skipped" : missing > 0 ? "broken" : lines.Count == 0 ? "empty" : e.Kind == "slots" ? (have >= need ? "full" : "partial") : "full";
             return new
             {
                 e.Id, e.Category, e.Label, e.Description, e.Kind, e.Folder, e.Sndr, e.BaseSlots, e.Key, vanilla = e.VanillaNames.Count, e.Spoken, e.Origin, e.Notes,
                 pcht = e.PchtFolders,
-                slots = e.Slots.Select(x => new { x.Id, x.Label, x.Text, files = x.Files.Count, patch = x.Files.Any(f => f.Contains(GruntCatalogs.PchtPatchPlugin)) }),
+                slots = e.Slots.Select(x => new { x.Id, x.Label, x.Text, files = x.Files.Count, patch = x.Files.Any(f => f.Contains(GruntCatalogs.PchtPatchPlugin)), x.Speaker, x.Mouth, x.Part, x.EntryId, orig = kind.OrigText(e, x),
+                    spoken = GruntBulk.HasSpokenLines(proj) ? GruntBulk.SpokenFor(proj, e, x) : null, spokenOwn = GruntBulk.HasSpokenLines(proj) && GruntBulk.HasOwnSpoken(proj, e, x),
+                    spokenStale = GruntBulk.HasSpokenLines(proj) && GruntBulk.IsStale(proj, e, x), spokenBase = GruntBulk.HasSpokenLines(proj) ? GruntBulk.SpokenBaseFor(proj, e, x) : null,
+                    audioStale = proj.Target == GruntTargets.Ostim && lines.FirstOrDefault(l => l.Slot == x.Id) is { } la && GruntService.AudioSaysOlderWords(la, x),
+                    audioText = proj.Target == GruntTargets.Ostim ? lines.FirstOrDefault(l => l.Slot == x.Id)?.Text : null }),
+                removedLines = proj.Target == GruntTargets.Ostim && proj.Ostim.RemovedLines.TryGetValue(e.Id, out var rl) ? rl.Select(r => new { r.Id, r.Text, audio = lines.Any(l => l.Slot == r.Id) }) : null,
+                hidden = e.HiddenSlots.Count,
+                prompts = GruntBulk.UsesPrompts(proj, e) ? GruntBulk.PromptsFor(proj, e) : null, promptsOwn = GruntBulk.UsesPrompts(proj, e) && GruntBulk.HasOwnPrompts(proj, e),
+                ostimCondition = proj.Target == GruntTargets.Ostim ? OStimCatalog.ConditionOf(e).Id : null, ostimSlot = proj.Target == GruntTargets.Ostim ? OStimCatalog.SlotOf(e) : null,
+                e.PackId, e.Topic, editable = e.Origin == "copy",
+                ppa = proj.Target == GruntTargets.Ppa ? PpaCatalog.PresetFor(proj, e) : null, ppaOwn = proj.Ppa.Presets.ContainsKey(e.Id),
+                removed = kind.Removed(e), restorable = kind.HasOriginal(e), loose = lines.Count(l => e.Kind == "slots" && e.Slots.All(s => s.Id != l.Slot)),
                 skipped = st?.Skipped ?? false, note = st?.Note ?? "", status, missing,
                 drafts = proj.Drafts.Values.Where(d => d.EventId == e.Id && d.Tries.Count > 0).Select(d => new { d.Slot, lineId = d.ReplaceLineId, tries = d.Tries.Count }),
                 lines = lines.Select(l => GrLineDto(l, folder)),
@@ -302,7 +431,18 @@ public sealed partial class Backend
             project = new
             {
                 proj.Id, proj.Name, proj.Target, proj.Gender, proj.VoicePackId, voicePack = voices.FirstOrDefault(v => v.Id == proj.VoicePackId)?.Name ?? "",
-                pcht = proj.Pcht, spvs = proj.Spvs, audio = proj.Audio, proj.OutputFolder, proj.LastExportUtc, proj.LastReport, exported = proj.ExportedFiles.Count,
+                pcht = proj.Pcht, spvs = proj.Spvs,
+                ddf = new { proj.Ddf.Packs, proj.Ddf.Mode, proj.Ddf.VoiceProfile, proj.Ddf.DisplayName, proj.Ddf.Root, proj.Ddf.VoiceTypes, proj.Ddf.Npcs, proj.Ddf.Bsa, proj.Ddf.PluginName, proj.Ddf.WriteDialogueCopies },
+                ppa = new { proj.Ppa.PackName, proj.Ppa.Who, proj.Ppa.Sex, proj.Ppa.VoiceTypes, proj.Ppa.NpcIds, proj.Ppa.Races, proj.Ppa.MasterVolume, proj.Ppa.Inherits, proj.Ppa.WriteLip, groups = proj.Ppa.Groups.Count },
+                ostim = new
+                {
+                    proj.Ostim.VoiceName, proj.Ostim.PluginName, proj.Ostim.VoiceType, rootSet = proj.Ostim.Root, proj.Ostim.Who, proj.Ostim.VoiceTypes, proj.Ostim.NpcIds, proj.Ostim.Races, proj.Ostim.GiveNpcsVoiceType,
+                    groups = proj.Ostim.Groups.Count,
+                    defaultVoiceName = OStimCatalog.VoiceName(proj), pluginFile = OStimCatalog.PluginFile(proj), defaultPlugin = OStimCatalog.PluginBase(new GruntProject { Name = proj.Name }),
+                    defaultVoiceType = OStimCatalog.NameStem(proj) + "OStimVoice", defaultRoot = OStimCatalog.NameStem(proj), voiceTypeId = OStimCatalog.VoiceTypeId(proj), root = OStimCatalog.Root(proj),
+                },
+                audio = proj.Audio, proj.OutputFolder, proj.LastExportUtc, proj.LastReport, exported = proj.ExportedFiles.Count,
+                defaultRoot = GruntService.DefaultRoot(proj, proj.Target == GruntTargets.Ddf ? "Voice" : ""), ddfPlugin = GruntService.DdfPluginBase(proj),
                 defaultPlugin = GruntService.DefaultPluginName(proj),
                 effects = GruntService.EffectsOf(proj), proj.DefaultEffect, builtInEffects = Core.Audio.Effects.BuiltIn(), packLufs = GruntService.PackLoudness(proj),
             },
@@ -313,6 +453,7 @@ public sealed partial class Backend
             orphans,
             voices = voices.Select(v => new { v.Id, v.Name, v.Color }),
             others = GrOthers(proj.Id),
+            kind = kind.Dto,
         };
     }
 
@@ -373,6 +514,9 @@ public sealed partial class Backend
     private object GrSave(JsonElement p)
     {
         var proj = LoadGr(S(p, "id"));
+        // The voice's sex and the dialogue packs decide which lines a running bulk generation makes takes for.
+        if (p.TryGetProperty("gender", out var gv) && gv.ValueKind == JsonValueKind.String && gv.GetString() != proj.Gender) GrNotWhileBulk(proj.Id, "changing the voice's sex");
+        if (p.TryGetProperty("ddf", out var dv) && dv.ValueKind == JsonValueKind.Object && (dv.TryGetProperty("packs", out _) || dv.TryGetProperty("mode", out _))) GrNotWhileBulk(proj.Id, "changing the dialogue packs or who speaks");
         void Str(string name, Action<string> set) { if (p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String) set(v.GetString()!); }
         Str("name", v => { if (v.Trim().Length > 0) proj.Name = v.Trim(); });
         Str("gender", v => { if (v is "female" or "male" or "both") proj.Gender = v; });
@@ -393,6 +537,7 @@ public sealed partial class Backend
         Str("defaultEffect", v => { if (Core.Audio.Effects.Find(GruntService.EffectsOf(proj), v) != null) proj.DefaultEffect = v; });
         proj.Pcht.Prefix = proj.Pcht.Prefix.Trim();
         if (proj.Target == GruntTargets.Spvs && proj.Gender == "both") proj.Gender = proj.Spvs.Slot.StartsWith("Male") ? "male" : "female";
+        GrSaveKind(proj, p);
         _lib.Save(proj);
         return GrDto(proj);
     }
@@ -416,8 +561,12 @@ public sealed partial class Backend
             GruntService.ReleaseReverb(proj, line, GrFolder(proj));
             st.Lines.Remove(line);
             // A recording or generated take the project owns goes too; the user's own imported files are never touched.
+            // Undo can't bring a deleted file back, so that removal isn't an undo step.
             if (!Path.IsPathRooted(line.Source) && !proj.Events.Values.SelectMany(s => s.Lines).Any(l => l.Source == line.Source))
+            {
+                NoUndoHere();
                 try { File.Delete(GruntService.SourcePath(line, GrFolder(proj))); } catch { }
+            }
         }
         else
         {
@@ -438,7 +587,8 @@ public sealed partial class Backend
             }
             if (p.TryGetProperty("moveTo", out var mt) && mt.ValueKind == JsonValueKind.String && mt.GetString() is { Length: > 0 } target && target != evId)
             {
-                var (cat, _) = GrCatalog(proj.Target);
+                GrNotWhileBulk(proj.Id, "moving a line");
+                var (cat, _) = GrCatalogFor(proj);
                 var dest = cat.Events.FirstOrDefault(e => e.Id == target) ?? throw new InvalidOperationException("Event not found.");
                 if (dest.Kind != "pool") throw new InvalidOperationException("Lines can only be moved into a pool event; drop files on a shout part instead.");
                 st.Lines.Remove(line);
@@ -472,7 +622,12 @@ public sealed partial class Backend
                 var owned = st.Lines.Where(l => !Path.IsPathRooted(l.Source)).ToList();
                 foreach (var l in st.Lines.ToList()) GruntService.ReleaseReverb(proj, l, GrFolder(proj));
                 st.Lines.Clear();
-                foreach (var l in owned) if (!proj.Events.Values.SelectMany(s => s.Lines).Any(x => x.Source == l.Source)) try { File.Delete(GruntService.SourcePath(l, GrFolder(proj))); } catch { }
+                foreach (var l in owned)
+                    if (!proj.Events.Values.SelectMany(s => s.Lines).Any(x => x.Source == l.Source))
+                    {
+                        NoUndoHere(); // a deleted file can't be brought back by Undo
+                        try { File.Delete(GruntService.SourcePath(l, GrFolder(proj))); } catch { }
+                    }
             }
             if (B(p, "forget")) proj.Events.Remove(id);
         }
@@ -484,7 +639,15 @@ public sealed partial class Backend
 
     private object GrCustom(JsonElement p)
     {
-        var target = S(p, "target") == GruntTargets.Spvs ? GruntTargets.Spvs : GruntTargets.Pcht;
+        var target = S(p, "target") switch
+        {
+            GruntTargets.Spvs => GruntTargets.Spvs,
+            GruntTargets.Ppa => GruntTargets.Ppa,
+            GruntTargets.Ddf => throw new InvalidOperationException("DDF has no custom events: its events are the topics of the dialogue packs. Add lines to your own copy of a pack instead."),
+            GruntTargets.Ostim => throw new InvalidOperationException("OStim voice projects add their own groups in the project (Setup & export → OStim voice → + Add a group…)."),
+            GruntTargets.Pcht => GruntTargets.Pcht,
+            var t => throw new InvalidOperationException($"Unknown mod \"{t}\"."),
+        };
         var store = _lib.LoadGruntCustomEvents();
         var action = S(p, "action", "list");
         var installed = GrModFolder(target) is { } mf ? GruntCatalogs.Resolve(target, mf, Array.Empty<GruntEventDef>(), new List<string>()) : GruntCatalogs.BuiltIn(target);
@@ -554,11 +717,14 @@ public sealed partial class Backend
 
     private GruntExportPlan GrPlan(GruntProject proj)
     {
-        var (cat, notes) = GrCatalog(proj.Target);
+        var (cat, notes) = GrCatalogFor(proj);
         PluginFile? src = null;
         if (proj.Target == GruntTargets.Pcht) try { src = GrPchtSource(); } catch (Exception ex) { notes = notes.Append("PC Head Tracking - MCM.esp can't be read: " + ex.Message).ToList(); }
         var installed = proj.Target == GruntTargets.Spvs && GrModFolder(GruntTargets.Spvs) is { } f ? GruntCatalogs.Resolve(GruntTargets.Spvs, f, Array.Empty<GruntEventDef>(), new List<string>()) : null;
-        var plan = GruntService.Plan(proj, cat, GrFolder(proj), src, GrTools(), installed);
+        var ddf = proj.Target == GruntTargets.Ddf ? DdfContextFor(proj) : null;
+        var ppa = proj.Target == GruntTargets.Ppa ? PpaContextFor(proj) : null;
+        var ostim = proj.Target == GruntTargets.Ostim ? OStimContextFor(proj) : null;
+        var plan = GruntService.Plan(proj, cat, GrFolder(proj), src, GrTools(), installed, ddf, ppa, ostim);
         foreach (var n in notes) plan.Issues.Add(new GruntIssue("info", n));
         plan.Issues.AddRange(GruntService.LoudnessIssues(proj, cat));
         if (proj.Target == GruntTargets.Pcht && proj.Pcht.Multi && src != null && !PchtPlugins.IsMulti(src))
@@ -580,18 +746,18 @@ public sealed partial class Backend
         output = proj.OutputFolder,
     };
 
-    private object StartGrExport(JsonElement p)
+    private async Task<object?> StartGrExport(JsonElement p)
     {
         if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Wait for it to finish, or press Cancel there.");
         var id = S(p, "id");
         var proj = LoadGr(id);
         var tools = GrExternal();
         GruntExportPlan plan;
-        _gate.Wait();
+        await _gate.WaitAsync(); // not blocking the window while the page lock is busy
         try { plan = GrPlan(proj); } finally { _gate.Release(); }
         if (plan.HasErrors) return new { started = false, check = GrPlanDto(proj, plan) };
         if (plan.WouldOverwrite.Count > 0 && !B(p, "overwrite")) return new { started = false, confirm = true, check = GrPlanDto(proj, plan) };
-        var (cat, _) = GrCatalog(proj.Target);
+        var (cat, _) = GrCatalogFor(proj);
         _jobCts = NewJob();
         var ct = _jobCts.Token;
         _ = Task.Run(async () =>
@@ -609,7 +775,7 @@ public sealed partial class Backend
             catch (Exception ex)
             {
                 App.Log("Player Grunts export failed: " + ex);
-                Emit("jobDone", new { kind = "grunts-export", id, ok = false, message = FriendlyError.From(ex) + " The output folder wasn't changed." });
+                Emit("jobDone", new { kind = "grunts-export", id, ok = false, message = ex is GruntService.ExportPartlyWrittenException ? ex.Message : FriendlyError.From(ex) + " The output folder wasn't changed." });
             }
             finally { _jobCts = null; }
         });
@@ -621,7 +787,7 @@ public sealed partial class Backend
     private (GruntProject Proj, GruntEventDef Ev, string Slot) GrTarget(JsonElement p)
     {
         var proj = LoadGr(S(p, "id"));
-        var (cat, _) = GrCatalog(proj.Target);
+        var (cat, _) = GrCatalogFor(proj);
         // The recorder passes "eventId|slot" as its line id.
         var key = S(p, "lineId", S(p, "eventId"));
         var parts = key.Split('|');
@@ -634,6 +800,7 @@ public sealed partial class Backend
     {
         if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Wait for it to finish, or press Cancel there.");
         var (proj, ev, slot) = GrTarget(p);
+        if (ev.Kind == "slots" && GruntService.SlotForTake(ev, GruntService.State(proj, ev.Id), slot, proj.Target, out var whyNot) == null) throw new InvalidOperationException(whyNot);
         var data = Convert.FromBase64String(S(p, "data"));
         double D(string n) => p.TryGetProperty(n, out var x) && x.ValueKind == JsonValueKind.Number ? x.GetDouble() : 0;
         var tools = GrExternal();
@@ -684,16 +851,17 @@ public sealed partial class Backend
     private object GrSaveTake(GruntProject proj, GruntEventDef ev, string slot, string wav, string origin, string text)
     {
         var folder = GrFolder(proj);
-        var rel = Path.Combine("audio", System.Text.RegularExpressions.Regex.Replace(ev.Id, @"[^A-Za-z0-9]+", "_").Trim('_'), $"{(origin.StartsWith("rec") ? "rec" : "tts")}-{DateTime.Now:yyyyMMdd-HHmmss}-{NewId.Short(4)}.wav");
+        // The line the take is for, checked first: a line removed meanwhile is refused, never swapped for another.
+        GruntSlotDef? target = null;
+        if (ev.Kind == "slots") target = GruntService.SlotForTake(ev, GruntService.State(proj, ev.Id), slot, proj.Target, out var whyNot) ?? throw new InvalidOperationException(whyNot);
+        var rel = GruntBulk.CopyToNewTake(wav, folder, ev.Id, origin.StartsWith("rec") ? "rec" : "tts");
         var dest = Path.Combine(folder, rel);
-        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        File.Copy(wav, dest, true);
         var st = GruntService.State(proj, ev.Id);
         var w = Core.Audio.WavFile.Read(dest);
         var line = new GruntLine { Source = rel, Origin = origin.StartsWith("rec") ? "recording" : "generated", Text = text, DurationSeconds = w.DurationSeconds, SampleRate = w.SampleRate, Channels = w.Channels };
         if (ev.Kind == "slots")
         {
-            var s = ev.Slots.FirstOrDefault(x => x.Id == slot) ?? ev.Slots.FirstOrDefault(x => !st.Lines.Any(l => l.Slot == x.Id)) ?? ev.Slots.First();
+            var s = target!;
             st.Lines.RemoveAll(l => l.Slot == s.Id);
             line.Slot = s.Id;
             if (line.Text.Length == 0) line.Text = s.Text;
@@ -809,7 +977,7 @@ public sealed partial class Backend
     private async Task<object?> GrVariants(JsonElement p)
     {
         var proj = LoadGr(S(p, "id"));
-        var (cat, _) = GrCatalog(proj.Target);
+        var (cat, _) = GrCatalogFor(proj);
         var ev = cat.Events.FirstOrDefault(e => e.Id == S(p, "eventId")) ?? throw new InvalidOperationException("Event not found.");
         if (ev.Kind != "pool") throw new InvalidOperationException("Variants go into pool events (a shout part has one file).");
         var line = GruntService.State(proj, ev.Id).Lines.FirstOrDefault(l => l.Id == S(p, "lineId")) ?? throw new InvalidOperationException("Line not found.");
@@ -964,7 +1132,7 @@ public sealed partial class Backend
             if (File.Exists(path) && File.GetLastWriteTimeUtc(path).Ticks > proj.SubtitlesTomlTicks && proj.SubtitlesTomlTicks > 0)
                 GruntService.ReadSubtitlesToml(proj, File.ReadAllText(path));
             Directory.CreateDirectory(folder);
-            File.WriteAllText(path, GruntService.BuildSubtitlesToml(proj, GrCatalog(proj.Target).Cat, folder), new System.Text.UTF8Encoding(false));
+            File.WriteAllText(path, GruntService.BuildSubtitlesToml(proj, GrCatalogFor(proj).Cat, folder), new System.Text.UTF8Encoding(false));
             proj.SubtitlesTomlTicks = File.GetLastWriteTimeUtc(path).Ticks;
             _lib.Save(proj);
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
@@ -985,7 +1153,7 @@ public sealed partial class Backend
     private (GruntProject Proj, GruntEventDef Ev, string Key, GruntDraft Draft) GrDraft(JsonElement p, bool create)
     {
         var proj = LoadGr(S(p, "id"));
-        var (cat, _) = GrCatalog(proj.Target);
+        var (cat, _) = GrCatalogFor(proj);
         var ev = cat.Events.FirstOrDefault(e => e.Id == S(p, "eventId")) ?? throw new InvalidOperationException("Event not found.");
         string slot = S(p, "slot"), lineId = S(p, "lineId");
         var key = DraftKey(ev.Id, slot, lineId);
@@ -997,9 +1165,21 @@ public sealed partial class Backend
             var s = ev.Slots.FirstOrDefault(x => x.Id == slot);
             d.Subtitle = line?.Text ?? s?.Text ?? "";
             d.Spoken = line != null ? (line.Spoken.Length > 0 ? line.Spoken : line.Text) : s?.Text ?? "";
+            // DDF: the voice says the line without {partnerName} (DDF puts the name only into the subtitle).
+            if (proj.Target == GruntTargets.Ddf && (line == null || line.Spoken.Length == 0)) d.Spoken = DdfPacks.WithoutPlaceholders(d.Spoken);
             if (create) proj.Drafts[key] = d;
         }
+        // DDF: the line's spoken text is the project's (the line's box and the bulk tools change it too).
+        if (DdfDraftSlot(proj, ev, d) is { } ds) d.Spoken = GruntBulk.SpokenFor(proj, ev, ds);
         return (proj, ev, key, d);
+    }
+
+    /// <summary>DDF: the line a text-to-speech workspace is for (its slot, or the slot of the line being redone).</summary>
+    private static GruntSlotDef? DdfDraftSlot(GruntProject proj, GruntEventDef ev, GruntDraft d)
+    {
+        if (!GruntBulk.HasSpokenLines(proj)) return null;
+        var slot = d.Slot.Length > 0 ? d.Slot : d.ReplaceLineId.Length > 0 ? GruntService.State(proj, ev.Id).Lines.FirstOrDefault(l => l.Id == d.ReplaceLineId)?.Slot ?? "" : "";
+        return slot.Length > 0 ? ev.Slots.FirstOrDefault(x => x.Id == slot) : null;
     }
 
     private object GrDraftDto(GruntProject proj, GruntEventDef ev, GruntDraft d)
@@ -1013,15 +1193,8 @@ public sealed partial class Backend
             "voxcpm" => "VoxCPM", "omnivoice" => v.OmniVoice.Model, "fish" => v.Fish.Model, "inworld" => v.Inworld.ModelId,
             "cartesia" => v.Cartesia.ModelId, "minimax" => v.MiniMax.Model, "openai" => v.OpenAi.Model, _ => v.Eleven.ModelId,
         };
-        // Tag chips: what the engine performs. VoxCPM would say tags, so they are left out for it by default.
-        var tags = engine switch
-        {
-            "omnivoice" => new List<string> { "[laughter]", "[sigh]" },
-            "inworld" => new List<string> { "[laugh]", "[sigh]", "[breathe]", "[gasp]", "[chuckle]", "[clear throat]" }.Concat(v?.Tags ?? new()).Distinct().ToList(),
-            "minimax" => new List<string> { "[laughs]", "[chuckle]", "[sighs]", "[gasps]", "[clears throat]" },
-            "cartesia" => new List<string> { "[laughter]" }.Concat(Core.Engines.TtsEngines.CartesiaEmotions.Take(12).Select(e => "[" + e + "]")).ToList(),
-            _ => v?.Tags ?? new List<string>(),
-        };
+        // Tag chips: what the engine performs. VoxCPM would say tags, so its window offers the voice pack's (sent only with Send [tags]).
+        var tags = engine == "voxcpm" ? v?.Tags ?? new List<string>() : GrEngineTags(v);
         double engineSpeed = v == null ? 1 : engine switch
         {
             "omnivoice" => v.OmniVoice.Speed, "fish" => v.Fish.Speed, "inworld" => v.Inworld.SpeakingRate, "cartesia" => v.Cartesia.Speed,
@@ -1041,6 +1214,7 @@ public sealed partial class Backend
                 ready = v != null && voiceName.Length > 0, voicePack = v?.Name ?? "", engine, voiceName, model, tags,
                 tagModel = engine == "elevenlabs" && ModelCapabilities.IsTagModel(v?.Eleven.ModelId ?? ""),
                 stability = v?.Eleven.Stability ?? 0.5, speed = engineSpeed,
+                ctxAvailable = v != null && ContextAvailable(v), ctxDefault = v != null && DefaultContext(v),
                 seed = v?.Eleven.Seed, discrete = ModelCapabilities.HasDiscreteStability(v?.Eleven.ModelId ?? ""),
                 hasKey = engine == "elevenlabs" ? !string.IsNullOrWhiteSpace(Secrets.Unprotect(_settings.ElevenLabsApiKey))
                     : !Core.Engines.TtsEngines.IsCloud(engine) || HasEngineKey(engine) || engine == "openai" && Core.Engines.TtsEngines.IsLocalAddress(v!.OpenAi.BaseUrl),
@@ -1066,7 +1240,11 @@ public sealed partial class Backend
                 {
                     var (proj, ev, _, d) = GrDraft(p, true);
                     if (p.TryGetProperty("subtitle", out var su) && su.ValueKind == JsonValueKind.String) d.Subtitle = su.GetString()!;
-                    if (p.TryGetProperty("spoken", out var sp) && sp.ValueKind == JsonValueKind.String) d.Spoken = sp.GetString()!;
+                    if (p.TryGetProperty("spoken", out var sp) && sp.ValueKind == JsonValueKind.String)
+                    {
+                        d.Spoken = sp.GetString()!;
+                        if (DdfDraftSlot(proj, ev, d) is { } ds) GruntBulk.SetSpoken(proj, ev, ds, d.Spoken);
+                    }
                     if (p.TryGetProperty("selectedId", out var se) && se.ValueKind == JsonValueKind.String) d.SelectedId = se.GetString()!;
                     d.UpdatedUtc = DateTime.UtcNow;
                     _lib.Save(proj);
@@ -1088,6 +1266,7 @@ public sealed partial class Backend
                     File.Copy(wav, dest, true);
                     try { File.Delete(wav); } catch { }
                     d.Spoken = S(p, "spoken");
+                    if (DdfDraftSlot(proj, ev, d) is { } ds) GruntBulk.SetSpoken(proj, ev, ds, d.Spoken);
                     if (p.TryGetProperty("subtitle", out var su) && su.ValueKind == JsonValueKind.String) d.Subtitle = su.GetString()!;
                     d.Tries.Add(t);
                     d.SelectedId = t.Id;
@@ -1124,17 +1303,21 @@ public sealed partial class Backend
                     var src = Path.Combine(folder, t.File);
                     if (!File.Exists(src)) throw new InvalidOperationException("That try's audio file is gone; make a new try.");
                     if (p.TryGetProperty("subtitle", out var su) && su.ValueKind == JsonValueKind.String) d.Subtitle = su.GetString()!;
-                    var rel = Path.Combine("audio", System.Text.RegularExpressions.Regex.Replace(ev.Id, @"[^A-Za-z0-9]+", "_").Trim('_'), $"tts-{DateTime.Now:yyyyMMdd-HHmmss}-{NewId.Short(4)}.wav");
-                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, rel))!);
-                    File.Move(src, Path.Combine(folder, rel), true);
+                    // A new line goes to the slot it was made for; if that line is gone, the try stays here (nothing moves).
+                    GruntSlotDef? target = null;
+                    if (ev.Kind == "slots" && (d.ReplaceLineId.Length == 0 || GruntService.State(proj, ev.Id).Lines.All(l => l.Id != d.ReplaceLineId)))
+                        target = GruntService.SlotForTake(ev, GruntService.State(proj, ev.Id), d.Slot, proj.Target, out var whyNot) ?? throw new InvalidOperationException(whyNot);
+                    // A new name that no file has (never over another take).
+                    var rel = GruntBulk.CopyToNewTake(src, folder, ev.Id, move: true);
                     var st = GruntService.State(proj, ev.Id);
                     var line = d.ReplaceLineId.Length > 0 ? st.Lines.FirstOrDefault(l => l.Id == d.ReplaceLineId) : null;
+                    string? deleteAfterSave = null;
                     if (line != null)
                     {
-                        // Redoing a line: same place, name and slot; the project's own old audio goes.
+                        // Redoing a line: same place, name and slot; the project's own old audio goes once the project is saved.
                         GruntService.ReleaseReverb(proj, line, folder);
                         if (!Path.IsPathRooted(line.Source) && !proj.Events.Values.SelectMany(s => s.Lines).Any(l => l != line && l.Source == line.Source))
-                            try { File.Delete(GruntService.SourcePath(line, folder)); } catch { }
+                            deleteAfterSave = GruntService.SourcePath(line, folder);
                         line.Source = rel; line.Origin = "generated";
                     }
                     else
@@ -1142,33 +1325,69 @@ public sealed partial class Backend
                         line = new GruntLine { Source = rel, Origin = "generated" };
                         if (ev.Kind == "slots")
                         {
-                            var sl = ev.Slots.FirstOrDefault(x => x.Id == d.Slot) ?? ev.Slots.FirstOrDefault(x => !st.Lines.Any(l => l.Slot == x.Id)) ?? ev.Slots.First();
+                            var sl = target!;
                             st.Lines.RemoveAll(l => l.Slot == sl.Id);
                             line.Slot = sl.Id;
                         }
                         st.Lines.Add(line);
                     }
-                    line.Text = d.Subtitle.Trim();
+                    // DDF and OStim: the audio's text is the line's subtitle now (a new take is no longer older words).
+                    line.Text = DdfDraftSlot(proj, ev, d) is { } cur ? cur.Text : d.Subtitle.Trim();
                     line.Spoken = t.Spoken;
                     line.DurationSeconds = t.Seconds; line.SampleRate = 44100; line.Channels = 1; line.Lufs = null;
                     st.Skipped = false;
-                    foreach (var other in d.Tries.Where(x => x != t)) GrDeleteTry(proj, other);
+                    var others = d.Tries.Where(x => x != t).ToList();
                     proj.Drafts.Remove(key);
                     _lib.Save(proj);
+                    foreach (var other in others) GrDeleteTry(proj, other);
+                    if (deleteAfterSave != null) try { File.Delete(deleteAfterSave); } catch { }
                     return new { line = GrLineDto(line, folder), project = GrDto(proj) };
                 });
-            default: return NotHandled;
+            default: return await DispatchGruntKinds(m, p);
         }
     }
 
-    /// <summary>One text-to-speech try with the project's voice pack (any engine). Returns a temporary WAV.</summary>
-    private async Task<(string Wav, double Seconds, string Settings)> GrSynth(GruntProject proj, string spoken, JsonElement p)
+    /// <summary>
+    /// Per-try voice settings (the voice pack stays as it is): stability and speed (null = the pack's), the pack's fixed seed or
+    /// a new one, [tags] sent or left out (VoxCPM reads them aloud), and leading tags as context (ElevenLabs, not eleven_v3).
+    /// </summary>
+    private sealed record GrSynthOptions(double? Stability, double? Speed, bool KeepSeed, bool SendTags, bool TagsAsContext);
+
+    private VoicePack GrVoice(GruntProject proj) =>
+        _lib.LoadVoicePacks().FirstOrDefault(x => x.Id == proj.VoicePackId) ?? throw new InvalidOperationException("Pick a DBVO voice pack for this project first (Setup & export → DBVO voice pack).");
+
+    /// <summary>The options of a call; leading tags as context follow Global Settings unless the call says otherwise.</summary>
+    private GrSynthOptions GrSynthOptionsFrom(JsonElement p, VoicePack v)
     {
-        var v = _lib.LoadVoicePacks().FirstOrDefault(x => x.Id == proj.VoicePackId) ?? throw new InvalidOperationException("Pick a DBVO voice pack for this project first (Setup & export → DBVO voice pack).");
-        var rt = Runtime();
-        var engine = v.Engine ?? "elevenlabs";
         double? D(string n) => p.TryGetProperty(n, out var x) && x.ValueKind == JsonValueKind.Number ? x.GetDouble() : null;
         bool sendTags = !p.TryGetProperty("sendTags", out var stg) || stg.ValueKind != JsonValueKind.False;
+        bool ctx = p.TryGetProperty("tagsAsContext", out var tc) && tc.ValueKind is JsonValueKind.True or JsonValueKind.False ? tc.ValueKind == JsonValueKind.True : DefaultContext(v);
+        // A typed speed outside what the engine takes would fail every request: it is kept inside the range.
+        var (lo, hi) = GrSpeedRange(v.Engine ?? "elevenlabs");
+        double? speed = D("speed") is { } sp && double.IsFinite(sp) ? Math.Clamp(sp, lo, hi) : null;
+        double? stability = D("stability") is { } st && double.IsFinite(st) ? Math.Clamp(st, 0, 1) : null;
+        return new GrSynthOptions(stability, speed, B(p, "keepSeed"), sendTags, ctx && ContextAvailable(v));
+    }
+
+    /// <summary>The speeds an engine takes (ElevenLabs 0.7 to 1.2; Cartesia 0.6 to 1.5; the others 0.5 to 2).</summary>
+    private static (double Min, double Max) GrSpeedRange(string engine) => engine switch
+    {
+        "elevenlabs" => (0.7, 1.2), "cartesia" => (0.6, 1.5), _ => (0.5, 2.0),
+    };
+
+    /// <summary>One text-to-speech try with the project's voice pack (any engine). Returns a temporary WAV.</summary>
+    private Task<(string Wav, double Seconds, string Settings)> GrSynth(GruntProject proj, string spoken, JsonElement p)
+    {
+        var v = GrVoice(proj);
+        return GrSynth(v, spoken, GrSynthOptionsFrom(p, v), CancellationToken.None);
+    }
+
+    private async Task<(string Wav, double Seconds, string Settings)> GrSynth(VoicePack v, string spoken, GrSynthOptions o, CancellationToken ct)
+    {
+        var rt = Runtime();
+        var engine = v.Engine ?? "elevenlabs";
+        double? D(string n) => n switch { "stability" => o.Stability, "speed" => o.Speed, _ => null };
+        bool sendTags = o.SendTags;
         var prons = Phase2Service.MergePronunciations(_settings.Pronunciations, v.Pronunciations);
         var tools = GrExternal();
         var workRoot = Path.Combine(Path.GetTempPath(), "dbvo");
@@ -1187,7 +1406,7 @@ public sealed partial class Backend
                 if (engine == "voxcpm")
                 {
                     if (v.VoxCpm.Voice.Length == 0) throw new InvalidOperationException("The voice pack has no VoxCPM reference voice.");
-                    audio = await local.VoxCpmAsync(text, v.VoxCpm);
+                    audio = await local.VoxCpmAsync(text, v.VoxCpm, ct);
                     settings = $"VoxCPM · {v.VoxCpm.Voice} · cfg {v.VoxCpm.CfgValue:0.##}{(sendTags ? "" : " · tags left out")}";
                 }
                 else
@@ -1195,7 +1414,7 @@ public sealed partial class Backend
                     if (v.OmniVoice.Voice.Length == 0) throw new InvalidOperationException("The voice pack has no OmniVoice reference voice.");
                     var os = JsonSerializer.Deserialize<OmniVoiceSettings>(JsonSerializer.Serialize(v.OmniVoice))!;
                     if (D("speed") is { } sp) os.Speed = Math.Clamp(sp, 0.5, 2);
-                    audio = await local.OmniVoiceAsync(text, os);
+                    audio = await local.OmniVoiceAsync(text, os, ct);
                     settings = $"OmniVoice · {os.Voice} · speed {os.Speed:0.##}{(sendTags ? "" : " · tags left out")}";
                 }
                 format = "wav";
@@ -1215,7 +1434,7 @@ public sealed partial class Backend
                 var (et, emotion, instr) = Core.Engines.TtsEngines.EngineText(engine, Phase2Service.ApplyPronunciations(src, prons, "local"), vs.MiniMax.Model,
                     engine == "cartesia" ? vs.Cartesia.Emotion : engine == "minimax" ? vs.MiniMax.Emotion : "", engine == "openai" ? vs.OpenAi.Instructions : "");
                 using var cloud = new Core.Engines.CloudTtsClient(engine, ek);
-                var got = await cloud.SpeakAsync(et, emotion, instr, vs, CancellationToken.None);
+                var got = await cloud.SpeakAsync(et, emotion, instr, vs, ct);
                 audio = got.Pcm44100; format = "pcm_44100";
                 settings = $"{Core.Engines.TtsEngines.Name(engine)} · {vs.CurrentVoice(false).Name}{(emotion != null ? " · " + emotion : "")}{(instr != null ? " · instructions: " + instr : "")}";
                 break;
@@ -1227,8 +1446,15 @@ public sealed partial class Backend
                 if (es.VoiceId.Length == 0) throw new InvalidOperationException("The voice pack has no ElevenLabs voice.");
                 double stability = D("stability") ?? es.Stability, speed = D("speed") ?? es.Speed;
                 // A fixed seed gives the same take every time; trial and error wants a new one per try unless asked.
-                long? seed = B(p, "keepSeed") ? es.Seed : null;
+                long? seed = o.KeepSeed ? es.Seed : null;
                 var text = Phase2Service.ApplyPronunciations(sendTags ? spoken : Core.Naming.SpokenText.StripTags(spoken), prons, es.ModelId);
+                // Leading [tags] as context (previous_text, not billed), as Phase 2 sends them; never on eleven_v3.
+                string? tagContext = null;
+                if (o.TagsAsContext && !es.ModelId.Contains("v3", StringComparison.OrdinalIgnoreCase))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(text, @"^\s*((?:\[[^\]]*\]\s*)+)");
+                    if (m.Success && text.Length > m.Length) { tagContext = m.Groups[1].Value.Trim(); text = text[m.Length..]; }
+                }
                 var req = new TtsRequest
                 {
                     VoiceId = es.VoiceId, ModelId = es.ModelId, Text = text, OutputFormat = es.OutputFormat, Seed = seed,
@@ -1236,19 +1462,25 @@ public sealed partial class Backend
                     ApplyTextNormalization = es.TextNormalization == "auto" ? null : es.TextNormalization,
                     VoiceSettings = ModelCapabilities.Build(es.ModelId, stability, es.Similarity, es.Style, es.SpeakerBoost, speed),
                     PronunciationDictionaries = es.PronunciationDictionaryIds.Count == 0 ? null : es.PronunciationDictionaryIds.Take(3).Select(id => new PronunciationLocator { DictionaryId = id }).ToList(),
+                    PreviousText = tagContext,
                 };
                 using var client = new ElevenLabsClient(rt.ElevenLabsApiKey);
-                audio = await client.TextToSpeechAsync(req, CancellationToken.None);
+                audio = await client.TextToSpeechAsync(req, ct);
                 format = es.OutputFormat;
-                settings = $"{es.ModelId} · stability {req.VoiceSettings?.Stability ?? stability:0.##} · speed {speed:0.##}{(seed is { } sd ? " · seed " + sd : "")}";
+                settings = $"{es.ModelId} · stability {req.VoiceSettings?.Stability ?? stability:0.##} · speed {speed:0.##}{(seed is { } sd ? " · seed " + sd : "")}{(tagContext != null ? " · tags as context" : "")}";
                 break;
             }
         }
-        var wav = await GrDecode(tools, work, audio, format);
-        var w = Core.Audio.WavFile.Read(wav);
-        w.TrimTailAndFade(v.TrimTailMs, v.FadeOutMs);
-        var keep = Path.Combine(workRoot, "try-" + Guid.NewGuid().ToString("N")[..10] + ".wav");
-        w.Write(keep);
-        return (keep, w.DurationSeconds, settings);
+        // From here the engine's work is done (and paid for): a failure is the decoding or the disk, not the engine.
+        try
+        {
+            var wav = await GrDecode(tools, work, audio, format);
+            var w = Core.Audio.WavFile.Read(wav);
+            w.TrimTailAndFade(v.TrimTailMs, v.FadeOutMs);
+            var keep = Path.Combine(workRoot, "try-" + Guid.NewGuid().ToString("N")[..10] + ".wav");
+            w.Write(keep);
+            return (keep, w.DurationSeconds, settings);
+        }
+        catch (Exception e) { throw new AfterSynthesisException("The audio was made but couldn't be decoded or written: " + FriendlyError.From(e), e); }
     }
 }

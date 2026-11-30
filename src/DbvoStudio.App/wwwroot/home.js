@@ -8,7 +8,7 @@ const CHOICES = [
   { icon: 'mic', color: '#d2a8ff', title: 'I want to revoice an NPC or a whole mod.', sub: 'Give characters in any mod, or the base game, a new voice.', go: () => go('revoices') },
   { icon: 'box', color: '#3fb950', title: 'I want to build a FOMOD installer.', sub: 'Gather your patches into an installer with the DBVO JSON.', go: () => go('fomods') },
   { icon: 'book', color: '#e3b341', title: 'I want to narrate Skyrim\'s books.', sub: 'Patch the base game or mods for Voiced Books of Skyrim.', go: () => go('books') },
-  { icon: 'swords', color: '#f778ba', title: 'I want to voice player events and shouts.', sub: 'Grunts, breathing, shouts and comments for PC Head Tracking and Smart Player Voice System.', go: () => go('grunts') },
+  { icon: 'swords', color: '#f778ba', title: 'I want to voice player events and shouts, or DDF, PPA and OStim packs.', sub: 'Grunts, shouts and comments for PC Head Tracking and Smart Player Voice System; DDF dialogue packs, PPA moans and talk, and OStim voice sets, for your player or NPCs.', go: () => go('grunts') },
   { icon: 'lips', color: '#f0883e', title: 'I want lip sync for WAV files I already have.', sub: 'Whisper listens, FaceFXWrapper writes the .lip files.', go: () => go('wavlip') },
 ];
 
@@ -173,7 +173,7 @@ function recentItems(s, revoices, books = [], grunts = []) {
     all.push({ view: 'book', id: b.id, name: b.name, sub: `Voiced Books · ${b.books} books`, done: b.generated, total: b.lines, count: `${b.generated} / ${b.lines} parts`, color: '#e3b341' });
   }
   for (const g of grunts) {
-    all.push({ view: 'grunt', id: g.id, name: g.name, sub: `Player Grunts · ${g.target === 'spvs' ? 'SPVS ' + g.slot : g.multi ? 'MPCHT' : 'PCHT'}`, done: g.events, total: g.total, count: `${g.events} / ${g.total} events`, color: '#f778ba' });
+    all.push({ view: 'grunt', id: g.id, name: g.name, sub: `Player Grunts · ${{ spvs: () => 'SPVS ' + g.slot, pcht: () => (g.multi ? 'MPCHT' : 'PCHT'), ddf: () => 'DDF', ppa: () => 'PPA', ostim: () => 'OStim' }[g.target]?.() || g.target}`, done: g.events, total: g.total, count: `${g.events} / ${g.total} ${g.target === 'ddf' ? 'lines' : g.target === 'ostim' ? 'groups' : 'events'}`, color: '#f778ba' });
   }
   // Most recently opened first; then the rest in the order above (patches before mods), eight in all (two rows).
   const order = store.get(RECENT_KEY, []);

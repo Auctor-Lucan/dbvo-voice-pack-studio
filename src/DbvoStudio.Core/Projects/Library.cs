@@ -44,7 +44,28 @@ public sealed class Library
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DBVO Studio");
 
     // ---------- settings ----------
-    public AppSettings LoadSettings() => Load<AppSettings>(SettingsPath) ?? new AppSettings();
+    public AppSettings LoadSettings()
+    {
+        var s = Load<AppSettings>(SettingsPath) ?? new AppSettings();
+        // A library that was moved or copied keeps the old folder in each reference's path; the copy sits in this
+        // library's references folder. Point at it (in memory; the next settings save writes it).
+        foreach (var r in s.References)
+            r.StoredFile = InThisLibrary(r.StoredFile, ReferencePath(r.Id));
+        return s;
+    }
+
+    /// <summary>The stored path when that file exists, else the same file inside this library when it is there.</summary>
+    public static string InThisLibrary(string stored, string here) =>
+        !string.IsNullOrEmpty(stored) && File.Exists(stored) ? stored : File.Exists(here) ? here : stored;
+
+    /// <summary>Plugins and topic files of a mod moved with the library: point at this library's copy.</summary>
+    private Mod FixPaths(Mod m)
+    {
+        foreach (var p in m.Plugins)
+            if (!string.IsNullOrEmpty(p.FileName))
+                p.StoredFile = InThisLibrary(p.StoredFile, Path.Combine(ModFolder(m.Id), p.IsTopicFile ? "topics" : "plugins", p.FileName));
+        return m;
+    }
     public void Save(AppSettings s) => SaveJson(SettingsPath, s);
 
     // ---------- voice packs ----------
@@ -57,9 +78,9 @@ public sealed class Library
     // ---------- mods ----------
     public List<Mod> LoadMods() =>
         Directory.EnumerateDirectories(Path.Combine(Root, "mods"))
-            .Select(d => Load<Mod>(Path.Combine(d, "mod.json"))).Where(m => m != null).Select(m => m!)
+            .Select(d => Load<Mod>(Path.Combine(d, "mod.json"))).Where(m => m != null).Select(m => FixPaths(m!))
             .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase).ToList();
-    public Mod? LoadMod(string id) => Load<Mod>(Path.Combine(ModFolder(id), "mod.json"));
+    public Mod? LoadMod(string id) => Load<Mod>(Path.Combine(ModFolder(id), "mod.json")) is { } m ? FixPaths(m) : null;
     public void Save(Mod m)
     {
         m.UpdatedUtc = DateTime.UtcNow;
