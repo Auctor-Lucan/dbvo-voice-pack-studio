@@ -1,0 +1,13 @@
+Version 12.4.0
+- Phase 2: the filter that counted only lines whose take says the current spoken text is now called Up to date. The bar under the grid still counts every line with a take as generated.
+- "Missing" is now "Not generated" (Not converted with the Voice Changer) in Phase 2, NPC Revoice and Voiced Books.
+- A line whose last attempt failed now counts only as Failed, not also as Edited since take. Generate options has a new Failed choice that retries them (Phase 2 and NPC Revoice), and the Failed filter counts every line it lists.
+- Generate options → Edited says how many of its lines are approved, since a new take removes the approval.
+- Edit take → Save over on the take in use removes its approval: the audio you approved has changed.
+- Approved counts leave out omitted and excluded lines.
+- New filter In-game line changed, with an OK as is button in the line panel, for lines whose in-game text changed while your spoken text was kept.
+- Fixed: the Review bar's approved count only updated when you pressed A, and the bar under the grid and the Generate options counts didn't update after the tag buttons.
+- Fixed: takes copied from another patch show as Edited since take when they were made from other text.
+- NPC Revoice: the Generated filter and count leave out excluded lines, and finished speakers show how many lines are edited since their take.
+- Voiced Books: the book editor has separate buttons for parts with no take and for edited parts, and the Ready and Edited since take lists match their counts.
+- Player Grunts: one rule for "has audio" everywhere (every line an event needs; skipped events don't count), and the project list says lines for DDF projects.

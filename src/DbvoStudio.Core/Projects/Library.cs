@@ -202,6 +202,8 @@ public sealed class Library
             {
                 if (f.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) continue;
                 if (f.StartsWith(Path.Combine(Root, "cache") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+                // Deleted patches keep their own files in the bin (the backup made before a delete still holds them)
+                if (f.StartsWith(Path.Combine(Root, "deleted") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                 zip.CreateEntryFromFile(f, Path.GetRelativePath(Root, f), CompressionLevel.Fastest);
             }
         }

@@ -217,6 +217,7 @@ public sealed partial class Backend
                 t.Qa = null;
                 t.CreatedUtc = DateTime.UtcNow;
                 t.Rev++; // exported copies of this take are now out of date
+                if (line.SelectedTakeId == t.Id) line.Approved = false; // the audio that was approved is gone
             }
             target.DurationSeconds = edited.DurationSeconds;
             string? problem = null;

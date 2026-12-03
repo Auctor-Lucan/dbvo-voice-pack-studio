@@ -1,0 +1,3 @@
+Version 12.4.10
+- Lost audio from your ElevenLabs history: a take now also matches a history item that names the model differently, when the voice and words are the same (the same model is still preferred). History items that keep their words in a dialogue list are read too.
+- Each check writes what it read to cache\history-check.txt in the library folder, and the message names that file when nothing matches.

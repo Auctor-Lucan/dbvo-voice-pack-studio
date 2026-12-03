@@ -1,0 +1,2 @@
+Version 12.4.5
+- The DBVO Patches list now shows each patch's credits left (≈ N credits left), worked out like everywhere else: the characters actually sent (leading tags sent as context don't count) times what your recent takes with that voice pack's model were charged. Before, it showed characters with the tags included, and its hover said ElevenLabs bills about one credit per character, which was several times too high. A model you haven't generated with yet still shows characters.

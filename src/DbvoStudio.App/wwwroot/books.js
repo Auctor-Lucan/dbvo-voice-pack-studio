@@ -130,7 +130,7 @@ export async function bookProjectView(id) {
       h('button.btn', { title: proj.source === 'plugins' ? 'Read the plugins again and rebuild the book list (keeps your edits and takes)' : 'Read the game\'s own text for the editor and the checks, and pick up an updated built-in set', onclick: scan }, proj.lastScan ? '⟳ Rescan' : 'Scan'),
       exp,
       h('button.btn.ghost.danger.sm', { title: 'Delete this project and its takes (exported files stay)', onclick: async () => { if (await confirmBox('Delete Voiced Books project?', 'Deletes its takes and joined audio too. Exported files stay where they are.', 'Delete', true)) { try { await rpc('books.delete', { id }); go('books'); } catch (e) { fail(e); } } } }, 'Delete'));
-    const needs = () => proj.narrators.concat(proj.voiceTypes).reduce((a, v) => a + ((v.stats && v.stats.charactersLeft) || 0), 0);
+    const needs = () => rpc('credits.needs', { kind: 'books', id });
     clear(creditsSlot).append(creditsButton(needs, 'This project'));
   }
 
@@ -360,16 +360,42 @@ export async function bookProjectView(id) {
           grp('Denoise', switchEl(o.denoise !== false, (x) => set(o, 'denoise', x), '', { title: 'DBReV\'s OmniVoice server: noise reduction on the reference audio' })), num(o, 'concurrency', 'Concurrent', { min: 1, width: '58px' }));
     }
     }
-    const needs = () => proj.narrators.concat(proj.voiceTypes).reduce((a, x) => a + ((x.stats && x.stats.charactersLeft) || 0), 0);
+    const needs = () => rpc('credits.needs', { kind: 'books', id });
     return h('div.toolbar', ...kids.filter(Boolean), h('div.spacer'), grp('Credits', creditsButton(needs, 'This project')));
   }
 
-  function progressCell(st) {
+  // Credits per speaker / voice, worked out by the server like the confirmation before generating (characters sent ×
+  // what your recent takes with that model were charged). Asked for again at most every 5 s; the page redraws only when
+  // the numbers changed.
+  let credInfo = null, credBusy = false;
+  function wantCredits(kind, redraw) {
+    if (credBusy || (credInfo && Date.now() - credInfo.at < 5000)) return;
+    credBusy = true;
+    rpc('credits.needs', { kind, id }).then((r) => {
+      const changed = !credInfo || JSON.stringify(r.perKey || {}) !== JSON.stringify(credInfo.perKey);
+      credInfo = { at: Date.now(), perKey: r.perKey || {} };
+      if (changed) redraw();
+    }).catch(() => {}).finally(() => { credBusy = false; });
+  }
+  /** "≈ 1,234 credits" (characters on hover), or the characters while the rate isn't known or the voice isn't ElevenLabs. */
+  const creditsText = (key, chars, suffix = '') => {
+    const c = credInfo && credInfo.perKey[key];
+    if (c && c.credits != null) return h('span', { title: `${c.characters.toLocaleString()} characters sent to ElevenLabs × what your recent takes with this model were charged` }, `≈ ${c.credits.toLocaleString()} credits${suffix}`);
+    return h('span', { title: 'Characters still to generate. Credits show here once the voice is an ElevenLabs voice and your takes with its model tell the app its rate.' }, `${chars.toLocaleString()} chars${suffix}`);
+  };
+  /** The credits of several keys together, or null when any of them isn't known. */
+  const creditsSum = (keys) => {
+    let s = 0;
+    for (const k of keys) { const c = credInfo && credInfo.perKey[k]; if (!c || c.credits == null) return null; s += c.credits; }
+    return s;
+  };
+
+  function progressCell(st, key) {
     if (!st) return h('span.faint', '—');
     const pct = st.lines ? Math.round((100 * st.generated) / st.lines) : 0;
     return h('div.col', { style: { gap: '3px', minWidth: '150px' } },
       h('div.bar' + (st.lines && st.generated >= st.lines && !st.stale ? '.ok' : ''), h('div.bar-fill', { style: { width: pct + '%' } })),
-      h('span.faint', { style: { fontSize: '12px' } }, `${st.done}/${st.books} books · ${st.charactersLeft.toLocaleString()} chars left${st.stale ? ` · ${st.stale} edited` : ''}`));
+      h('span.faint', { style: { fontSize: '12px' } }, `${st.done}/${st.books} books · `, st.charactersLeft ? creditsText(key, st.charactersLeft, ' left') : 'nothing left', `${st.stale ? ` · ${st.stale} edited` : ''}`));
   }
 
   function renderVoices() {
@@ -383,6 +409,13 @@ export async function bookProjectView(id) {
     const narr = proj.narrators.slice().sort((a, b) => state(a.stats, a.voiceId) - state(b.stats, b.voiceId));
     const total = (rows) => rows.reduce((t, r) => ({ books: t.books + ((r.stats && r.stats.books) || 0), left: t.left + ((r.stats && r.stats.charactersLeft) || 0) }), { books: 0, left: 0 });
     const nt = total(proj.narrators), vtt = total(proj.voiceTypes);
+    wantCredits('books', () => renderAll());
+    // Section totals in credits when every voice with characters left has a known rate, else characters.
+    const leftText = (rows, t) => {
+      const open = rows.filter((r) => r.stats && r.stats.charactersLeft);
+      const cr = creditsSum(open.map((r) => r.key));
+      return cr != null && open.length ? `≈ ${cr.toLocaleString()} credits left` : `${t.left.toLocaleString()} characters left`;
+    };
     wrap.append(
       h('div.help.compact-help', { style: { maxWidth: '1200px', marginBottom: '8px' } },
         h('p', h('b', 'Who reads. '), 'Every narrated book is read by each narrator (players pick one in the installer). Letters, notes and journals written by an NPC with a vanilla voice type are read in that voice type\'s voice — one shared archive for all narrators. Authors without an NPC record, long-dead writers and custom-voiced mod NPCs stay with the narrator.')),
@@ -390,14 +423,14 @@ export async function bookProjectView(id) {
         h('summary', { title: 'Engine settings shared by every voice' }, h('b', 'Voice settings'), h('span.faint', `  ${proj.voice.eleven.modelId} · stability ${Number(proj.voice.eleven.stability).toFixed(2)} · speed ${Number(proj.voice.eleven.speed).toFixed(2)} · shared by every voice`), h('span.spacer'),
           h('button.btn.sm.ghost', { title: 'Reload voices from your accounts and local servers', onclick: (e) => { e.preventDefault(); loadVoices(true); } }, '⟳ Reload voices')),
         settingsRow()),
-      h('div.section-head', { style: { marginTop: '4px', maxWidth: '1200px' } }, h('h2', 'Narrators'), helpButton('narrators-and-authors'), h('span.faint', `${proj.narrators.length} · ${nt.books.toLocaleString()} books · ${nt.left.toLocaleString()} characters left`), h('div.spacer'),
+      h('div.section-head', { style: { marginTop: '4px', maxWidth: '1200px' } }, h('h2', 'Narrators'), helpButton('narrators-and-authors'), h('span.faint', `${proj.narrators.length} · ${nt.books.toLocaleString()} books · ${leftText(proj.narrators, nt)}`), h('div.spacer'),
         h('button.btn.sm', { title: 'Add another narrator: each gets its own archive and installer option', onclick: async () => { const r = await prompt('Add a narrator', [{ name: 'n', label: 'Name (in the archive name)', value: `Narrator ${proj.narrators.length + 1}`, placeholder: 'e.g. Male Narrator - Vampire' }]); if (r && r.n.trim()) { try { proj = await rpc('books.voice', { id, kind: 'narrator', add: true, name: r.n.trim() }); reindex(); renderAll(); } catch (e) { fail(e); } } } }, '+ Add narrator')),
       h('table.tbl.voices-tbl', h('thead', h('tr', h('th', 'Narrator'), h('th', 'Engine · voice'), h('th', { title: 'Loud: the IVBOS release chain. Normal: limiter only.' }, 'Level'), h('th', { title: 'Soften peaks when the books are joined' }, 'Soften peaks'), h('th', { title: 'Female Normal voices get +1.8 dB, as in the IVBOS macros' }, 'Voice'), h('th', 'Progress'), h('th', ''))),
         h('tbody', narr.map((n) => h('tr' + (n.voiceId ? '' : '.needs-voice'),
           h('td', (() => { const i = h('input', { type: 'text', value: n.name, title: 'Shown in the archive name and the installer', style: { width: '200px' } }); i.addEventListener('change', () => setVoice(n, 'narrator', { name: i.value.trim() || n.name })); return i; })()),
-          h('td', voicePick(n, 'narrator')), h('td', level(n, 'narrator')), h('td', soften(n, 'narrator')), h('td', gender(n, 'narrator')), h('td', progressCell(n.stats)),
+          h('td', voicePick(n, 'narrator')), h('td', level(n, 'narrator')), h('td', soften(n, 'narrator')), h('td', gender(n, 'narrator')), h('td', progressCell(n.stats, n.key)),
           h('td', proj.narrators.length > 1 ? h('button.icon-btn', { title: 'Remove this narrator', onclick: async () => { if (await confirmBox('Remove narrator?', `${n.name}'s takes stay on disk but leave the project.`, 'Remove', true)) { try { proj = await rpc('books.voice', { id, kind: 'narrator', narratorId: n.id, remove: true, force: true }); reindex(); renderAll(); } catch (e) { fail(e); } } } }, '×') : null))))),
-      h('div.section-head', { style: { marginTop: '8px', maxWidth: '1200px' } }, h('h2', 'NPC voice types'), h('span.faint', proj.npcVoices ? `${proj.voiceTypes.length} · ${vtt.books.toLocaleString()} books · ${vtt.left.toLocaleString()} characters left` : 'off: narrated books only (Setup)')),
+      h('div.section-head', { style: { marginTop: '8px', maxWidth: '1200px' } }, h('h2', 'NPC voice types'), h('span.faint', proj.npcVoices ? `${proj.voiceTypes.length} · ${vtt.books.toLocaleString()} books · ${leftText(proj.voiceTypes, vtt)}` : 'off: narrated books only (Setup)')),
       !proj.npcVoices ? h('div.faint', { style: { padding: '8px 0' } }, 'NPC voices are off, so books written by NPCs are left out. Turn them on in Setup → Names and output.')
         : !proj.voiceTypes.length ? [h('div.faint', { style: { padding: '8px 0' } }, 'No book is read by an NPC voice yet. Set a book\'s reader to an NPC voice type in the Books tab, or add voice types below.'), addVtRow()]
           : [h('table.tbl.voices-tbl', h('thead', h('tr', h('th', 'Voice type'), h('th', { title: 'Books this voice type reads' }, 'Books'), h('th', 'Engine · voice'), h('th', 'Level'), h('th', { title: 'Soften peaks when the books are joined' }, 'Soften peaks'), h('th', { title: 'Let the narrator(s) read these books instead' }, 'Narrator instead'), h('th', 'Progress'), h('th', ''))),
@@ -408,7 +441,7 @@ export async function bookProjectView(id) {
               h('td', v.useNarrator ? null : level(v, 'vt')),
               h('td', v.useNarrator ? null : soften(v, 'vt')),
               h('td', switchEl(v.useNarrator, (x) => setVoice(v, 'vt', { useNarrator: x }), '', { title: 'The narrator(s) read these books' })),
-              h('td', v.useNarrator ? null : progressCell(v.stats)),
+              h('td', v.useNarrator ? null : progressCell(v.stats, v.key)),
               h('td', v.custom && !v.books ? h('button.icon-btn', { title: 'Remove this voice type you added (no book uses it)', onclick: () => setVoice(v, 'vt', { remove: true }).then(() => { vtCache = null; }) }, '×') : null))))), addVtRow()]);
     return wrap;
   }
@@ -504,8 +537,8 @@ export async function bookProjectView(id) {
   function matches(b, f) {
     switch (f) {
       case 'todo': return !b.excl && !b.gone && b.voices.some((v) => v.miss);
-      case 'done': return !b.excl && b.voices.length && b.voices.every((v) => v.status === 'ready');
-      case 'stale': return !b.excl && b.voices.some((v) => v.edited);
+      case 'done': return !b.excl && !b.gone && b.voices.length && b.voices.every((v) => v.status === 'ready');
+      case 'stale': return !b.excl && !b.gone && b.voices.some((v) => v.edited);
       case 'npc': return !b.excl && b.reader === 'npc';
       case 'pickvt': return !b.excl && b.reader === 'npc' && !b.vt;
       case 'unconfirmed': return !b.excl && b.reader === 'npc' && !b.confirmed;
@@ -535,7 +568,7 @@ export async function bookProjectView(id) {
     const q = h('input', { type: 'text', placeholder: 'Search title, file, author, voice type…', value: search, title: 'Filter the list' });
     q.addEventListener('input', debounce(() => { search = q.value; grid.setRows(visible()); }, 200));
     clear(filters).append(
-      chip('all', 'All', 'Every book'), chip('todo', 'Missing', 'A voice that reads it has parts with no take yet'), chip('done', 'Ready', 'Every voice has every part'),
+      chip('all', 'All', 'Every book'), chip('todo', 'Not generated', 'A voice that reads it has parts with no take yet'), chip('done', 'Ready', 'Every voice has every part'),
       chip('stale', 'Edited since take', 'A part has a take, but its text changed after it (or its last attempt failed)'), chip('npc', 'NPC voices', 'Read in an NPC\'s voice type'),
       chip('pickvt', 'Pick a voice type', 'Written by an NPC whose voice type isn\'t known yet: the narrator reads them until you pick one'),
       chip('unconfirmed', 'Author unconfirmed', 'NPC voice from an automatic match: check, then Confirm'), chip('problems', 'Check found problems', 'Alias markup, leftover markup or short ALL-CAPS words'),
@@ -616,7 +649,7 @@ export async function bookProjectView(id) {
       ]);
     });
     const live = proj.books.filter((b) => !b.excl && !b.gone && (!voiceFilter || b.voices.some((v) => v.v === voiceFilter)));
-    // Missing: parts with no take at all. Edited: parts with a take whose text changed since. Ticked and Flagged make new takes.
+    // Not generated: parts with no take at all. Edited: parts with a take whose text changed since. Ticked and Flagged make new takes.
     const vs = (b) => b.voices.filter((v) => !voiceFilter || v.v === voiceFilter);
     const missingParts = (b) => vs(b).filter((v) => v.miss);
     const editedParts = (b) => vs(b).filter((v) => v.edited);
@@ -634,9 +667,9 @@ export async function bookProjectView(id) {
       h('button.btn', { title: 'Open the takes or joined-audio folder', onclick: (e) => popupMenu(e.currentTarget, [{ label: 'Takes folder', sub: 'Every part\'s takes', onclick: () => rpc('books.openFolder', { id, which: 'takes' }).catch(fail) }, { label: 'Joined audio', sub: 'Whole books, built for listening and export', onclick: () => rpc('books.openFolder', { id, which: 'joined' }).catch(fail) }, proj.outputFolder ? { label: 'Output folder', sub: proj.outputFolder, onclick: () => rpc('open.path', { path: proj.outputFolder }).catch(fail) } : null].filter(Boolean)) }, icon('folder', { size: 14 }), ' Folders ▾'),
       bulkBtn,
       generateButton({
-        running: app.job && app.job.kind === 'generate', unit: 'book',
+        running: app.job && app.job.kind === 'generate', icon: 'regen', unit: 'book',
         items: () => [
-          { key: 'missing', label: 'Missing', count: todo.length, chars: est(todo), desc: `Books with parts that have no take yet${forVoice}. A part with a take is never missing.` },
+          { key: 'missing', label: 'Not generated', count: todo.length, chars: est(todo), desc: `Books with parts that have no take yet${forVoice}. A part with a take is never in this list.` },
           { key: 'edited', label: 'Edited', count: edited.length, chars: est(edited, editedParts), desc: `A new take for each part whose text changed since its take, or whose last attempt failed${forVoice}.` },
           { key: 'ticked', label: 'Ticked', count: ticked.length, chars: est(ticked, vs), desc: 'A new take for every part of each ticked book.' },
           { key: 'flagged', label: 'Flagged', count: flagged.length, chars: est(flagged, vs), desc: 'A new take for every part of each flagged book.' },
@@ -914,12 +947,18 @@ export async function bookProjectView(id) {
         }).flat(),
         h('div.row.bk-gen-row', { style: { marginTop: '6px' } },
           (() => {
-            // Parts that need work (no take, or the text changed since): those. Otherwise a new take of every part.
-            const need = lines.filter((l) => !l.takes.length || l.status !== 'Generated');
-            const ids = (need.length ? need : lines).map((l) => l.id);
-            const label = need.length ? (need.length === lines.length ? (lines.length === 1 ? 'Generate' : 'Generate all') : `Generate ${need.length} missing`) : (lines.length === 1 ? 'New take' : 'New takes');
-            return h('button.btn.sm.primary', { title: need.length ? 'Generate the parts that have no take yet or whose text changed since their take, in this voice' : 'Every part has a current take: make a new take of each, in this voice (earlier takes stay)', disabled: !v || !v.hasVoice || !lines.length,
-              onclick: () => { ids.forEach((x) => partsInFlight.add(x)); if (ids.length === 1) edAutoPlay.add(ids[0]); renderEd(false); generate('lines', null, { lineIds: ids, single: ids.length === 1 }); } }, label);
+            // Parts with no take, and parts whose text changed since their take (or whose last attempt failed): a button each.
+            // When every part has a current take: a new take of every part.
+            const none = lines.filter((l) => !l.takes.length);
+            const ed = lines.filter((l) => l.takes.length && l.status !== 'Generated');
+            const off = !v || !v.hasVoice || !lines.length;
+            const go = (ls) => { const ids = ls.map((l) => l.id); ids.forEach((x) => partsInFlight.add(x)); if (ids.length === 1) edAutoPlay.add(ids[0]); renderEd(false); generate('lines', null, { lineIds: ids, single: ids.length === 1 }); };
+            if (!none.length && !ed.length) return h('button.btn.sm.primary', { title: 'Every part has a current take: make a new take of each, in this voice (earlier takes stay)', disabled: off, onclick: () => go(lines) }, lines.length === 1 ? 'New take' : 'New takes');
+            return h('span.row', { style: { gap: '6px' } },
+              none.length ? h('button.btn.sm.primary', { title: 'Generate the parts that have no take yet, in this voice', disabled: off, onclick: () => go(none) },
+                none.length === lines.length ? (lines.length === 1 ? 'Generate' : 'Generate all') : `Generate ${none.length} not generated`) : null,
+              ed.length ? h('button.btn.sm' + (none.length ? '' : '.primary'), { title: 'A new take of each part whose text changed since its take, or whose last attempt failed, in this voice (earlier takes stay)', disabled: off, onclick: () => go(ed) },
+                `Generate ${ed.length} edited`) : null);
           })(),
           lines.length ? effectRow(lines.every((l) => l.effect === lines[0].effect) ? lines[0].effect || '' : '', 1, async (fx) => {
             try {

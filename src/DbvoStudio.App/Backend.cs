@@ -51,6 +51,36 @@ public sealed partial class Backend
     }
     /// <summary>The DBVO Patch or Voiced Books project the running job generates takes for (null: none).</summary>
     private volatile string? _generating;
+
+    // While takes are being made for a project, its quick line edits (flag, approve, exclude, spoken text...) apply at once
+    // instead of waiting behind every take still to be saved: the generation saves the same project after each line, so
+    // the edit is written by the next save (about a second), and once more when the generation ends.
+    private readonly object _liveLock = new();
+    private string? _liveId;
+    private bool _liveDirty;
+    private Action? _liveSave;
+    private void LiveStart(string id, Action save) { lock (_liveLock) { _liveId = id; _liveDirty = false; _liveSave = save; } }
+    private async Task LiveEnd()
+    {
+        Action? save;
+        lock (_liveLock) { save = _liveDirty ? _liveSave : null; _liveId = null; _liveDirty = false; _liveSave = null; }
+        if (save == null) return;
+        await _gate.WaitAsync();
+        try { save(); } catch (Exception ex) { App.Log("Saving edits made during a generation failed: " + ex); } finally { _gate.Release(); }
+    }
+    /// <summary>Applies an edit at once when takes are being made for this project right now; null otherwise (the caller takes the usual way).</summary>
+    private object? LiveEdit(string id, Func<object> apply)
+    {
+        lock (_liveLock)
+        {
+            if (_liveId == null || _liveId != id) return null;
+            var r = apply();
+            _liveDirty = true;
+            return r;
+        }
+    }
+    private static bool QuickLineAction(string a) => a is "mark" or "markOn" or "markOff" or "approve" or "exclude" or "include" or "okAsIs"
+        or "spoken" or "resetSpoken" or "undoReset" or "acceptTags" or "rejectTags";
     /// <summary>Changes that rebuild a project's lines wait while takes are being made for it: a line swapped for a new one mid-request loses its paid-for take.</summary>
     private void NotWhileGenerating(string id)
     {
@@ -77,7 +107,32 @@ public sealed partial class Backend
         _settings = _lib.LoadSettings();
         Phase1Line.PlayerNamesVoicedByDefault = _settings.PlayerNameLinesVoiced;
         AutoDetectTools();
+        RepairIterationSpaces();
     }
+
+    /// <summary>
+    /// At start, in the background: iterations saved before 12.4.12 with a squeezed double space get the topic text's
+    /// spacing back (backup first). Phase 2 then carries each line's takes over to the corrected text.
+    /// </summary>
+    private void RepairIterationSpaces() => _ = Task.Run(async () =>
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            bool backedUp = false;
+            foreach (var mod in _lib.LoadMods())
+            {
+                var copy = JsonSerializer.Deserialize<Mod>(JsonSerializer.Serialize(mod, Library.Json), Library.Json)!;
+                int n = IterationSpaces.Repair(copy);
+                if (n == 0) continue;
+                if (!backedUp) { _lib.Backup("before-iteration-space-repair", _settings.BackupsToKeep); backedUp = true; }
+                _lib.Save(copy);
+                App.Log($"Iterations: {n} iteration(s) of \"{copy.Name}\" got the topic text's double spaces back.");
+            }
+        }
+        catch (Exception ex) { App.Log("Iteration space repair failed: " + ex.Message); }
+        finally { _gate.Release(); }
+    });
 
     public string LibraryRoot => _lib.Root;
 
@@ -486,8 +541,11 @@ public sealed partial class Backend
                 {
                     if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Press Cancel there first.");
                     _lib.Backup("before-delete-patch", _settings.BackupsToKeep);
+                    // Into Deleted patches with its audio (Restore brings it back; erased after 30 days or when emptied).
+                    var gone = _lib.LoadPatch(S(p, "id"));
+                    var vpName = gone == null ? "" : _lib.LoadVoicePacks().FirstOrDefault(v => v.Id == gone.VoicePackId)?.Name ?? "";
                     ForgetPatch(S(p, "id"));
-                    Directory.Delete(_lib.PatchFolder(S(p, "id")), true);
+                    PatchBin.Put(_lib, S(p, "id"), vpName);
                     return State();
                 });
             case "patch.sync":
@@ -505,9 +563,12 @@ public sealed partial class Backend
                     }
                     finally { UndoQuiet.Value = false; }
                 });
-            case "line2.update": return await Locked(() => UpdatePhase2Line(p));
+            case "line2.update":
+                if (QuickLineAction(S(p, "action")) && LiveEdit(S(p, "id"), () => UpdatePhase2Line(p, save: false)) is { } live) return live;
+                return await Locked(() => UpdatePhase2Line(p));
             case "line2.bulkTags": return await Locked(() => BulkTags(p));
             case "patch.estimate": return await EstimateAsync(p);
+            case "credits.needs": return await CreditNeeds(p);
             case "patch.generate": return StartGenerate(p);
             case "job.cancel": _jobCts?.Cancel(); return true;
             case "patch.exportWavLip":
@@ -548,6 +609,8 @@ public sealed partial class Backend
                 if (bk != NotHandled) return bk;
                 var v82 = await DispatchV82(m, p, dropped);
                 if (v82 != NotHandled) return v82;
+                var bin = await DispatchBin(m, p);
+                if (bin != NotHandled) return bin;
                 var gr = await DispatchGrunts(m, p, dropped);
                 if (gr != NotHandled) return gr;
                 var te = await DispatchTakeEdit(m, p);
@@ -609,6 +672,8 @@ public sealed partial class Backend
             },
             references = _settings.References,
             voicePacks = voices,
+            // Credits per character each ElevenLabs voice pack's model was charged lately (null: not known yet); the patch cards use it.
+            creditRates = voices.Where(v => v.Engine == "elevenlabs").ToDictionary(v => v.Id, v => LibraryRate(v.Eleven.ModelId)),
             mods,
             patches,
             fomods = _lib.LoadFomods().Select(f => new
@@ -1092,13 +1157,14 @@ public sealed partial class Backend
         takes = l.Takes.Select(t => new { t.Id, t.Slot, t.CreatedUtc, t.SpokenText, t.Settings, wav = t.WavPath.Replace('\\', '/'), t.DurationSeconds, kept = t.Kept, t.Qa, original = t.OriginalFuz != null }),
     };
 
-    private object UpdatePhase2Line(JsonElement p)
+    private object UpdatePhase2Line(JsonElement p, bool save = true)
     {
         var patch = LoadPatch(S(p, "id"));
         var voice = LoadVoice(patch.VoicePackId);
         var line = patch.Lines.First(l => l.LineId == S(p, "lineId"));
         // what the Variants Pack reads: stars, takes, and which lines are exported
         if (S(p, "action") is "keep" or "deleteTake" or "selectTake" or "exclude" or "include" or "overrideOmit" or "approve") NotWhilePackBuilds(patch);
+        lock (line) // a generation may be putting a new take on this line at the same moment
         switch (S(p, "action"))
         {
             case "spoken":
@@ -1124,6 +1190,7 @@ public sealed partial class Backend
                 break;
             case "exclude": line.Excluded = true; break;
             case "include": line.Excluded = false; break;
+            case "okAsIs": line.TextChanged = false; break; // the mod changed the line; the spoken text is fine as it is
             case "keep":
                 {
                     var kt = line.Takes.FirstOrDefault(x => x.Id == (S(p, "value") is { Length: > 0 } v ? v : line.SelectedTakeId));
@@ -1173,7 +1240,7 @@ public sealed partial class Backend
                 break;
             default: throw new InvalidOperationException("Unknown line action.");
         }
-        _lib.Save(patch);
+        if (save) _lib.Save(patch);
         return Line2Dto(line, voice);
     }
 
@@ -1233,10 +1300,10 @@ public sealed partial class Backend
             return null;
         });
         if (modelId == null || o == null) return o;
-        // Outside the lock: the model's credit rate from ElevenLabs' model list (cached).
-        var rate = string.IsNullOrWhiteSpace(Secrets.Unprotect(_settings.ElevenLabsApiKey)) ? null : await CreditRate(modelId);
+        // Outside the lock: what recent takes with the model were charged, else ElevenLabs' listed rate (cached).
+        var (rate, measured) = await RateFor(modelId, LoadPatch(S(p, "id")).Lines);
         var d = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(o, JsonOptions), JsonOptions)!;
-        var extra = JsonSerializer.SerializeToElement(new { sentCharacters = sent, creditRate = rate, credits = rate == null ? (int?)null : (int)Math.Ceiling(sent * rate.Value), rateModel = modelId }, JsonOptions);
+        var extra = JsonSerializer.SerializeToElement(new { sentCharacters = sent, creditRate = rate, rateMeasured = measured, credits = rate == null ? (int?)null : (int)Math.Ceiling(sent * rate.Value), rateModel = modelId }, JsonOptions);
         foreach (var kv in extra.EnumerateObject()) d[kv.Name] = kv.Value.Clone();
         return d;
     }
@@ -1325,6 +1392,8 @@ public sealed partial class Backend
             try
             {
                 var patch = LoadPatch(id);
+                var started = DateTime.UtcNow;
+                LiveStart(patch.Id, () => _lib.Save(patch));
                 var voice = LoadVoice(patch.VoicePackId);
                 var lines = SelectLines(patch, p);
                 // A few new takes overwrite nothing, so they start at once; a backup (zip of the library) only before batches.
@@ -1334,7 +1403,7 @@ public sealed partial class Backend
                 var progress = new DirectProgress<GenerationProgress>(g => Emit("progress", new { kind = "generate", g.Done, g.Total, g.Failed, g.Current, g.Message }));
                 Emit("progress", new { kind = "generate", done = 0, total = lines.Count, failed = 0, current = (string?)null, message = (string?)null });
                 // Tags as context: warn once if ElevenLabs bills a take for more than its words (it started billing the context).
-                double? ctxRate = patch.TagsAsContext && patch.Kind != "vc" && voice.Engine == "elevenlabs" ? await CreditRate(voice.Eleven.ModelId) : null;
+                double? ctxRate = patch.TagsAsContext && patch.Kind != "vc" && voice.Engine == "elevenlabs" ? (await RateFor(voice.Eleven.ModelId, patch.Lines)).Rate : null;
                 bool ctxWarned = false;
                 Task OnLine(Phase2Line l)
                 {
@@ -1362,6 +1431,7 @@ public sealed partial class Backend
                     if (tts.Count > 0) await svc.GenerateAsync(patch, voice, tts, Tools(), progress, OnLine, ct, _gate, voice.Engine);
                 }
                 else await svc.GenerateAsync(patch, voice, lines, Tools(), progress, OnLine, ct, _gate);
+                NoteCharges(lines, started);
                 Emit("jobDone", new { kind = "generate", patchId = patch.Id, ok = true });
             }
             catch (OperationCanceledException)
@@ -1375,6 +1445,7 @@ public sealed partial class Backend
             }
             finally
             {
+                await LiveEnd();
                 _jobCts = null;
             }
         });

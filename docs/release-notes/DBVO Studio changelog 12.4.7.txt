@@ -1,0 +1,4 @@
+Version 12.4.7
+- Phase 2: Export now opens an Export window with six cards instead of a drop-down list. The cards on the left write one thing on its own (spreadsheet, WAV + LIP only, .fuz to another folder); the cards on the right also write the DBVO Fix plugins and topic file, shown by a blue Fix tile like the Fix chip in Phase 1.
+- Phase 2: the Export button is green with a download icon and sits at the far right; Generate options sits to its left and has a ↻ icon.
+- NPC Revoice and Voiced Books: Generate options has the same ↻ icon.

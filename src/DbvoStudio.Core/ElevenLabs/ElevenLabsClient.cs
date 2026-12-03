@@ -79,6 +79,26 @@ public sealed class TtsRequest
     [JsonIgnore] public int? BilledCharacters { get; set; }
 }
 
+/// <summary>One item of your ElevenLabs speech history (GET v1/history).</summary>
+public sealed class HistoryItem
+{
+    [JsonPropertyName("history_item_id")] public string Id { get; set; } = "";
+    [JsonPropertyName("date_unix")] public long DateUnix { get; set; }
+    [JsonPropertyName("voice_id")] public string? VoiceId { get; set; }
+    [JsonPropertyName("model_id")] public string? ModelId { get; set; }
+    [JsonPropertyName("text")] public string? Text { get; set; }
+    [JsonPropertyName("output_format")] public string? OutputFormat { get; set; }
+    [JsonPropertyName("source")] public string? Source { get; set; }
+    /// <summary>Set on dialogue-style items: then the top-level text and voice_id are empty and the words are here.</summary>
+    [JsonPropertyName("dialogue")] public List<HistoryDialogue>? Dialogue { get; set; }
+}
+
+public sealed class HistoryDialogue
+{
+    [JsonPropertyName("text")] public string? Text { get; set; }
+    [JsonPropertyName("voice_id")] public string? VoiceId { get; set; }
+}
+
 public sealed class ElevenLabsException : Exception
 {
     public ElevenLabsException(HttpStatusCode status, string message, bool retryable) : base(message)
@@ -168,6 +188,35 @@ public sealed class ElevenLabsClient : IDisposable
         using var resp = await _http.SendAsync(msg, ct);
         if (!resp.IsSuccessStatusCode) throw await ErrorAsync(resp, ct);
         if (resp.Headers.TryGetValues("character-cost", out var cc) && int.TryParse(cc.FirstOrDefault(), out var billed)) req.BilledCharacters = billed;
+        return await resp.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    /// <summary>One page of your speech history (newest first unless asc), filtered by voice and time (unix seconds).</summary>
+    public async Task<(List<HistoryItem> Items, bool HasMore, string? LastId, long? ScannedUntil)> GetHistoryAsync(string? voiceId, long? afterUnix, long? beforeUnix,
+        string? startAfterId, int pageSize = 1000, CancellationToken ct = default)
+    {
+        var q = new List<string> { $"page_size={Math.Clamp(pageSize, 1, 1000)}", "source=TTS" };
+        if (!string.IsNullOrEmpty(voiceId)) q.Add("voice_id=" + Uri.EscapeDataString(voiceId));
+        if (afterUnix != null) q.Add("date_after_unix=" + afterUnix.Value);
+        if (beforeUnix != null) q.Add("date_before_unix=" + beforeUnix.Value);
+        if (!string.IsNullOrEmpty(startAfterId)) q.Add("start_after_history_item_id=" + Uri.EscapeDataString(startAfterId));
+        using var doc = await GetJsonAsync("v1/history?" + string.Join("&", q), ct);
+        var r = doc.RootElement;
+        var items = r.TryGetProperty("history", out var h) ? h.Deserialize<List<HistoryItem>>() ?? new() : new();
+        bool more = r.TryGetProperty("has_more", out var hm) && hm.ValueKind == JsonValueKind.True;
+        string? last = r.TryGetProperty("last_history_item_id", out var li) && li.ValueKind == JsonValueKind.String ? li.GetString() : null;
+        // With filters ElevenLabs scans in chunks: a page can be empty (or short) while has_more is true; scanned_until
+        // says how far back it looked, and the next request goes on from there.
+        long? scanned = r.TryGetProperty("scanned_until", out var su) && su.ValueKind == JsonValueKind.Number ? (long)su.GetDouble() : null;
+        if (scanned > 100_000_000_000) scanned /= 1000; // milliseconds, not seconds
+        return (items, more, last, scanned);
+    }
+
+    /// <summary>The audio of one history item, asked for as WAV (bytes as sent: WAV, MP3, or a zip holding one file).</summary>
+    public async Task<byte[]> DownloadHistoryAudioAsync(string historyItemId, CancellationToken ct = default)
+    {
+        using var resp = await _http.PostAsJsonAsync("v1/history/download", new { history_item_ids = new[] { historyItemId }, output_format = "wav" }, ct);
+        if (!resp.IsSuccessStatusCode) throw await ErrorAsync(resp, ct);
         return await resp.Content.ReadAsByteArrayAsync(ct);
     }
 

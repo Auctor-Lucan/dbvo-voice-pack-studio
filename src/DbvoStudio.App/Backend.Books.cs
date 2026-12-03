@@ -139,7 +139,9 @@ public sealed partial class Backend
                     return BkDto(proj);
                 });
             case "books.scan": return StartBkScan(S(p, "id"));
-            case "books.book": return await Locked(() => BkBook(p));
+            case "books.book":
+                if (S(p, "action") is "mark" or "markOn" or "markOff" && LiveEdit(S(p, "id"), () => BkBook(p, save: false)) is { } live) return live;
+                return await Locked(() => BkBook(p));
             case "books.bookGet": return await Locked(() => BkBookDetail(LoadBk(S(p, "id")), S(p, "stem")));
             case "books.bulk": return await Locked(() => BkBulk(p));
             case "books.voice": return await Locked(() => BkVoice(p));
@@ -349,7 +351,7 @@ public sealed partial class Backend
         return BkDto(proj);
     }
 
-    private object BkBook(JsonElement p)
+    private object BkBook(JsonElement p, bool save = true)
     {
         var proj = LoadBk(S(p, "id"));
         var b = proj.Books.FirstOrDefault(x => x.Stem == S(p, "stem")) ?? throw new InvalidOperationException("Book not found.");
@@ -359,7 +361,7 @@ public sealed partial class Backend
         if (!partsSame) NotWhileGenerating(proj.Id);
         BkApply(proj, b, action, p);
         if (!partsSame) BooksService.RebuildLines(proj);
-        _lib.Save(proj);
+        if (save) _lib.Save(proj);
         return BkBookDetail(proj, b.Stem);
     }
 
@@ -614,6 +616,8 @@ public sealed partial class Backend
         var tools = BooksTools();
         _jobCts = NewJob(S(p, "id"));
         var ct = _jobCts.Token;
+        LiveStart(proj.Id, () => _lib.Save(proj));
+        var started = DateTime.UtcNow;
         _ = Task.Run(async () =>
         {
             try
@@ -636,6 +640,7 @@ public sealed partial class Backend
                         context: l => BooksService.ContextFor(proj, (BookLine)l));
                     offset += g.Lines.Count;
                 }
+                NoteCharges(proj.Lines, started);
                 Emit("jobDone", new { kind = "generate", booksId = proj.Id, ok = true });
             }
             catch (OperationCanceledException) { Emit("jobDone", new { kind = "generate", booksId = id, ok = false, message = "Cancelled." }); }
@@ -644,7 +649,7 @@ public sealed partial class Backend
                 App.Log("Books generate failed: " + ex);
                 Emit("jobDone", new { kind = "generate", booksId = id, ok = false, message = FriendlyError.From(ex) });
             }
-            finally { _jobCts = null; }
+            finally { await LiveEnd(); _jobCts = null; }
         });
         return true;
     }

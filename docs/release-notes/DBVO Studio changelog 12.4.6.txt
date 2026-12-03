@@ -1,0 +1,2 @@
+Version 12.4.6
+- Player Grunts: the text-to-speech window has Save all N tries, which puts every try in the list on the event as a line of its own (events that take any number of lines). Throw away the ones you don't want first. A shout part or a line being redone still takes one try.

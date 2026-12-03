@@ -1,0 +1,3 @@
+Version 12.4.4
+- Credit predictions now use what your own takes with that model were actually charged, about 0.24 per character on v4 Turbo and 0.48 on v4 on a plan like yours. ElevenLabs' listed rate (0.5 for v4 Turbo) was about twice what plans like yours are charged, so predictions came out double. The listed rate is only used before your first takes with a model. This covers the credits popup, Generate options, the confirmation before generating and the Variants page.
+- Fixed: after changing the model, Generate options kept the old model's credit numbers until the credits popup was opened. They now update straight away.

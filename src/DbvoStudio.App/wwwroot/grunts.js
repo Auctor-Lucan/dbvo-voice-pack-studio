@@ -8,6 +8,7 @@ import { rpc, h, clear, toast, fail, modal, confirmBox, store, debounce, switchE
 import { app, go, refreshState } from './app.js';
 import { setPaletteExtra } from './nav.js';
 import { recordTake } from './recorder.js';
+import { creditsButton } from './phase2.js';
 import { insertTagAtCaret } from './tagtools.js';
 
 const TARGET = { pcht: 'PCHT', spvs: 'SPVS', ddf: 'DDF', ppa: 'PPA', ostim: 'OStim' };
@@ -142,7 +143,7 @@ export async function gruntsListView() {
         h('div.grow', h('div.bar' + (x.total && x.events >= x.total ? '.ok' : ''), h('div.bar-fill', { style: { width: (x.total ? (100 * x.events) / x.total : 0) + '%' } }))),
         h('span.mono', { title: x.target === 'ddf' ? 'Lines with audio / all lines of the dialogue packs' : x.target === 'ostim' ? 'Groups with audio / all groups' : 'Events with audio / all events' }, `${x.events} / ${x.total}`),
         h('span.left', h('b', String(x.lines)), ' lines'))))),
-    pdoneChips(list.filter((x) => x.total && x.events >= x.total), (x) => go('grunt', { id: x.id }), (x) => `${x.events}/${x.total}`, 'every event has audio')));
+    pdoneChips(list.filter((x) => x.total && x.events >= x.total), (x) => go('grunt', { id: x.id }), (x) => `${x.events}/${x.total}`, (x) => (x.target === 'ddf' ? 'every line has audio' : x.target === 'ostim' ? 'every group has audio' : 'every event has audio'))));
   return view;
 }
 
@@ -254,9 +255,11 @@ export async function gruntProjectView(id) {
   async function saveProject(o) { try { await call('grunts.save', o); renderAll(); } catch { renderAll(); } }
 
   // ---------------------------------------------------------------- head
+  let creditsEl = null; // ElevenLabs credits left (kept across head redraws, so it isn't asked for again each time)
   function renderHead() {
     const p = P();
-    const withAudio = d.events.filter((e) => e.lines.length).length;
+    const withAudio = d.events.filter((e) => e.status === 'full').length; // same rule as the status bar and the Has audio chip
+    const toVoice = d.events.filter((e) => e.status !== 'skipped').length;
     const exp = h('button.btn.accent.export-btn', { title: 'Check the project, then write the voice pack to the output folder' }, icon('export', { size: 15 }), ' Export ▾');
     exp.addEventListener('click', () => popupMenu(exp, [
       { label: 'Export the voice pack', sub: p.outputFolder ? `→ ${p.outputFolder}` : 'Choose the output folder first', onclick: doExport },
@@ -266,7 +269,7 @@ export async function gruntProjectView(id) {
       p.lastReport ? { label: 'Last export report', sub: p.lastExportUtc ? new Date(p.lastExportUtc).toLocaleString() : '', onclick: () => showReport(p.lastReport) } : null,
     ].filter(Boolean)));
     const tabs = segmented([
-      ['events', `${isOstim() ? 'Groups' : 'Events'} (${withAudio}/${d.events.length})`, isOstim() ? 'Every group as a block, by category: drop audio on it' : 'Every event as a block, by category: drop audio on it'],
+      ['events', `${isOstim() ? 'Groups' : 'Events'} (${withAudio}/${toVoice})`, isOstim() ? 'Every group as a block, by category: drop audio on it' : 'Every event as a block, by category: drop audio on it'],
       ['setup', 'Setup & export', P().target === 'pcht' || P().target === 'spvs' ? 'Mod folders, PCHT / SPVS options, loudness, output and custom events' : `Mod folders, the ${TARGET[P().target]} options, loudness and output`],
     ], tab, (v) => { tab = v; store.set('gr-tab:' + id, v); renderAll(); });
     clear(head).append(
@@ -277,6 +280,7 @@ export async function gruntProjectView(id) {
       helpButton(tab === 'setup' ? 'grunts-setup' : 'grunt-events'),
       h('div.spacer'),
       saveState,
+      creditsEl || (creditsEl = creditsButton(null)),
       h('button.btn', { title: 'List every problem and what the export would write (nothing is written)', onclick: () => check(false) }, 'Check'),
       exp,
       h('span', { style: { width: '18px' } }),
@@ -303,8 +307,8 @@ export async function gruntProjectView(id) {
   left.append(blocks);
   blocks.addEventListener('scroll', debounce(() => store.set('gr-scroll:' + id, blocks.scrollTop), 300));
 
-  // DDF: a topic is done when every line has audio (a topic with some lines is "in part"); others: any audio.
-  const isDone = (e) => e.status === 'full' || (e.status === 'partial' && P().target !== 'ddf' && !(P().target === 'ostim' && e.kind === 'slots'));
+  // One rule for every kind: an event (topic, group) has audio when every line it needs has audio. Skipped events don't count.
+  const isDone = (e) => e.status === 'full';
   const counts = () => {
     const c = { all: d.events.length, empty: 0, has: 0, partial: 0, broken: 0, skipped: 0, custom: 0, extra: 0 };
     for (const e of d.events) {
@@ -359,7 +363,7 @@ export async function gruntProjectView(id) {
       { label: 'Find missing files…', sub: 'Pick a folder: files that were moved are found again by name', onclick: relink },
     ].filter(Boolean)));
     clear(filters).append(
-      chip('all', 'All', 'Every event'), chip('empty', 'No audio', 'Events without any line'), isDdf ? chip('has', 'Done', 'Topics where every line has audio') : chip('has', 'Has audio', 'Events with lines'),
+      chip('all', 'All', 'Every event'), chip('empty', 'No audio', 'Events without any line'), isDdf ? chip('has', 'Done', 'Topics where every line has audio') : chip('has', 'Has audio', isOstim() ? 'Groups where every line they need has audio' : 'Events where every part has audio'),
       P().target === 'ddf' ? chip('partial', 'Topics in part', 'Topics with some lines still without audio') : isOstim() ? chip('partial', 'Dialogue in part', 'Dialogue groups with some written lines still without audio') : chip('partial', 'Shouts in part', 'Shouts with some parts still missing'), chip('broken', 'Missing files', "A line's audio file isn't on disk any more"),
       chip('extra', 'More than PCHT\'s own', 'PCHT events with more lines than the base plugin lists (the export adds them)'),
       chip('skipped', 'Skipped', 'Left out on purpose'), chip('custom', 'Custom', 'Events you added'),
@@ -569,6 +573,9 @@ export async function gruntProjectView(id) {
     const tries = h('div.gr-tries');
     const triesLbl = h('div.field-label');
     const saveBtn = h('button.btn.primary', {}, '');
+    // Events that take any number of lines (not a part, not a line being redone): every try can become a line of its own.
+    const many = !slot && !line && e.kind !== 'slots';
+    const saveAllBtn = h('button.btn', { title: `Save every try in the list as a line of its own in ${e.label} (throw away the ones you don't want with 🗑 first)` }, '');
     const audioT = new Audio();
     const paintTries = () => {
       clear(tries);
@@ -589,6 +596,8 @@ export async function gruntProjectView(id) {
       const target = line ? `Replace ${line.file}` : slot ? `Save to ${dr.slotLabel || 'the part'}` : `Save to ${e.label}`;
       saveBtn.textContent = dr.selectedId ? `${target} (try #${dr.tries.findIndex((t) => t.id === dr.selectedId) + 1})` : target;
       saveBtn.disabled = !dr.selectedId;
+      saveAllBtn.textContent = `Save all ${dr.tries.length} tries to ${e.label}`;
+      saveAllBtn.style.display = many && dr.tries.length > 1 ? '' : 'none';
     };
     async function generate() {
       if (!spoken.value.trim()) { toast('Write the spoken text first.', true); spoken.focus(); return; }
@@ -610,6 +619,13 @@ export async function gruntProjectView(id) {
         closeDialogOf(saveBtn);
       } catch (err) { fail(err); }
     });
+    saveAllBtn.addEventListener('click', async () => {
+      try {
+        const r = await rpc('grunts.commitAll', { id, ...key, subtitle: sub.value });
+        committed = r; d = r.project; byId = evById();
+        closeDialogOf(saveAllBtn);
+      } catch (err) { fail(err); }
+    });
     const discard = h('button.btn.ghost.danger', { title: 'Throw away every try and the texts of this workspace' }, 'Discard all');
     let armed = false;
     discard.addEventListener('click', async () => {
@@ -626,10 +642,10 @@ export async function gruntProjectView(id) {
       settings.childNodes.length ? settings : null,
       h('div.row', genBtn, status, h('div.spacer'), h('span.faint', 'Ctrl+Enter generates')),
       h('div.col', triesLbl, tries),
-      h('div.row', discard, h('div.spacer'), saveBtn),
+      h('div.row', discard, h('div.spacer'), saveAllBtn, saveBtn),
     ], [{ label: 'Close (keeps the tries)', value: null }], { wide: true, help: 'text-to-speech-workspace' });
     audioT.pause();
-    if (committed) { toast(line ? 'Line replaced.' : 'Saved to the event.'); selId = e.id; }
+    if (committed) { toast(line ? 'Line replaced.' : committed.saved ? `${committed.saved} lines saved to ${e.label}.${committed.missing ? ` ${committed.missing} tr${committed.missing === 1 ? 'y was' : 'ies were'} skipped: the audio file was gone.` : ''}` : 'Saved to the event.'); selId = e.id; }
     else { try { d = await rpc('grunts.get', { id }); byId = evById(); } catch { /* keep */ } }
     renderAll();
   }
@@ -972,7 +988,7 @@ export async function gruntProjectView(id) {
     const lines = d.events.reduce((n, e) => n + e.lines.length, 0);
     const missing = d.events.reduce((n, e) => n + e.missing, 0);
     clear(statusbar).append(
-      h('span.stat', h('b', String(c.has)), ` of ${c.all} ${isOstim() ? 'groups' : 'events'} have audio · `, h('b', String(lines)), ' lines', missing ? h('span', { style: { color: 'var(--bad)' } }, ` · ${missing} file(s) missing`) : null,
+      h('span.stat', h('b', String(c.has)), ` of ${c.all - c.skipped} ${isOstim() ? 'groups' : P().target === 'ddf' ? 'topics' : 'events'} have audio · `, h('b', String(lines)), ' lines', missing ? h('span', { style: { color: 'var(--bad)' } }, ` · ${missing} file(s) missing`) : null,
         { ddf: () => h('span.faint', ' · topics of the dialogue packs'), ppa: () => h('span.faint', " · built-in groups and this project's own"), ostim: () => h('span.faint', " · built-in groups and this project's own") }[P().target]?.()
           || (d.catalog.source === 'installed' ? h('span.faint', { title: d.catalog.sourceInfo }, ` · events read from the installed ${TARGET[P().target]}`) : h('span.faint', ' · built-in event list'))),
       h('div.spacer'),

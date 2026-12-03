@@ -159,7 +159,9 @@ public sealed partial class Backend
                     _lib.Save(proj);
                     return RvSpeakers(proj);
                 });
-            case "revoice.line": return await Locked(() => RvLine(p));
+            case "revoice.line":
+                if (QuickLineAction(S(p, "action")) && LiveEdit(S(p, "id"), () => RvLine(p, save: false)) is { } live) return live;
+                return await Locked(() => RvLine(p));
             case "revoice.bulk": return await Locked(() => RvBulk(p));
             case "revoice.recordTarget":
             {
@@ -524,12 +526,12 @@ public sealed partial class Backend
         takes = l.Takes.Select(t => new { t.Id, t.Slot, t.CreatedUtc, t.SpokenText, engine = t.Settings.Engine, model = t.Settings.ModelId, wav = t.WavPath.Replace('\\', '/'), t.DurationSeconds, t.Qa }),
     };
 
-    private object RvLine(JsonElement p)
+    private object RvLine(JsonElement p, bool save = true)
     {
         var proj = LoadRv(S(p, "id"));
         var l = proj.Lines.FirstOrDefault(x => x.LineId == S(p, "lineId")) ?? throw new InvalidOperationException("Line not found.");
-        RvApply(proj, l, S(p, "action"), p);
-        _lib.Save(proj);
+        lock (l) RvApply(proj, l, S(p, "action"), p); // a generation may be putting a new take on this line at the same moment
+        if (save) _lib.Save(proj);
         return RvLineDto(l);
     }
 
@@ -608,7 +610,7 @@ public sealed partial class Backend
             "selected" => proj.Lines.Where(l => ids.Contains(l.LineId) && Usable(l)).ToList(),
             "marked" => proj.Lines.Where(l => l.Marked && Usable(l)).ToList(),
             "all" => proj.Lines.Where(Usable).ToList(),
-            "edited" => proj.Lines.Where(l => Usable(l) && l.IsEdited).ToList(),
+            "edited" => proj.Lines.Where(l => Usable(l) && l.IsTextEdited).ToList(),
             _ => proj.Lines.Where(l => Usable(l) && l.IsMissing).ToList(),
         };
     }
@@ -783,6 +785,8 @@ public sealed partial class Backend
         if (groups.Count == 0) throw new InvalidOperationException("Pick a voice for the speakers first (Speakers tab).");
         _jobCts = NewJob();
         var ct = _jobCts.Token;
+        LiveStart(proj.Id, () => _lib.Save(proj));
+        var started = DateTime.UtcNow;
         _ = Task.Run(async () =>
         {
             var temp = new List<string>();
@@ -820,6 +824,7 @@ public sealed partial class Backend
                         ct, _gate, proj.VoiceChanger ? "sts" : null, _lib.RevoiceFolder(proj.Id), () => _lib.Save(proj));
                     offset += lines.Count;
                 }
+                NoteCharges(proj.Lines, started);
                 Emit("jobDone", new { kind = "generate", revoiceId = proj.Id, ok = true });
             }
             catch (OperationCanceledException) { Emit("jobDone", new { kind = "generate", revoiceId = id, ok = false, message = "Cancelled." }); }
@@ -832,6 +837,7 @@ public sealed partial class Backend
             {
                 foreach (var t in temp) { try { File.Delete(t); } catch { } }
                 foreach (var l in proj.Lines) l.SourceWav = null;
+                await LiveEnd();
                 _jobCts = null;
             }
         });

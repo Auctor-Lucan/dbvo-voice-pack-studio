@@ -1,0 +1,6 @@
+Version 12.4.12
+- Fixed: Iterations changed the topic text. Writing an <Alias=...> line out once per name also squeezed every double space into one, so a line like "Delighted.  My name is <Alias=Player>." got files named for "Delighted. My name is Alex.", which DBVO never plays. Now only the alias is replaced and everything else stays exactly as written.
+- Iterations saved before this version get their double spaces back when the app starts (a backup is made first), and Phase 2 keeps each line's takes, flags and other work on the corrected line. Export again with Overwrite to write the files under the right names.
+- NPC Revoice: the Speakers tab's Left column and its total show about how many ElevenLabs credits each speaker still needs (characters on hover), worked out like the confirmation before generating. Voices on other engines, or a model whose rate isn't known yet, still show characters.
+- Voiced Books: each narrator's and voice type's progress, and the section totals, show credits left the same way.
+- Player Grunts: the page head shows your ElevenLabs credits left, with the same button as Phase 2.

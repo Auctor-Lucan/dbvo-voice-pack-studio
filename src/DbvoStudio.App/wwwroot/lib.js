@@ -354,7 +354,7 @@ export function dragSource(el, { data, label }) {
 /** Finished projects in a list page, as small chips after the cards of those with work left. */
 export function pdoneChips(list, open, num, why) {
   if (!list.length) return null;
-  return h('div.pchips', { style: { padding: '0 12px 12px' } }, list.map((x) => h('div.pchip', { title: `${x.name} · ${why}. Click to open.`, onclick: () => open(x) },
+  return h('div.pchips', { style: { padding: '0 12px 12px' } }, list.map((x) => h('div.pchip', { title: `${x.name} · ${typeof why === 'function' ? why(x) : why}. Click to open.`, onclick: () => open(x) },
     h('span.pchip-name', x.name), h('span.mono.faint', num(x)))));
 }
 
@@ -1252,18 +1252,18 @@ export function closePopover() { if (openPop) openPop.close(); }
  * credits" step. While a generation runs, the button is the Stop button.
  * items(): [{ key, label, count, chars, desc, warn }]
  */
-export function generateButton({ running, items, onPick, unit = 'line', label = 'Generate options', title = 'Choose what to generate. You see the count, characters and every setting before any credits are spent.' }) {
+export function generateButton({ running, items, onPick, unit = 'line', icon: ico = null, label = 'Generate options', title = 'Choose what to generate. You see the count, characters and every setting before any credits are spent.' }) {
   if (running) {
     return h('button.btn.primary.stop-btn', { title: 'Stop now: what is already made keeps its takes; nothing more is sent to the engine', onclick: (e) => { e.currentTarget.disabled = true; e.currentTarget.textContent = 'Stopping…'; rpc('job.cancel').catch(fail); } }, '■ Stop generating');
   }
-  const btn = h('button.btn.primary.gen-btn', { title }, label + ' ▾');
+  const btn = ico ? h('button.btn.primary.gen-btn.with-ico', { title }, icon(ico, { size: 15 }), label + ' ▾') : h('button.btn.primary.gen-btn', { title }, label + ' ▾');
   btn.addEventListener('click', () => popover(btn, () => [h('div.gen-pop', items().filter(Boolean).map((it) => {
     const off = !it.count;
     const n = `${it.count.toLocaleString()} ${it.unit || unit}${it.count === 1 ? '' : 's'}`;
     return h('button.gen-item' + (off ? '.off' : '') + (it.warn ? '.warn' : ''), {
       disabled: off, title: off ? 'Nothing to generate here right now' : it.desc,
       onclick: () => { closePopover(); onPick(it.key); },
-    }, h('div.gen-top', h('b', it.label), h('span.spacer'), h('span.mono', n), it.chars != null ? h('span.faint', `${it.chars.toLocaleString()} chars`) : null), h('div.gen-desc', it.desc));
+    }, h('div.gen-top', h('b', it.label), h('span.spacer'), h('span.mono', n), it.credits != null ? h('span.faint', { title: it.chars != null ? `${it.chars.toLocaleString()} characters` : '' }, `≈ ${it.credits.toLocaleString()} credits`) : it.chars != null ? h('span.faint', `${it.chars.toLocaleString()} chars`) : null), h('div.gen-desc', it.desc));
   }))]));
   return btn;
 }

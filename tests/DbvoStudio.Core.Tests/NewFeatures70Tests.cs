@@ -244,6 +244,8 @@ public class NewFeatures70Tests : IDisposable
         Assert.Equal(mine, patch.Lines[0].SelectedTakeId);
         Assert.Equal(2, patch.Lines[0].Takes.Count);
         Assert.Equal("theirs", patch.Lines[1].SelectedTake!.SpokenText);
+        // 12.4.0: a merged take made from other text shows as Edited since take, like any other take
+        Assert.Equal(Phase2Status.Stale, patch.Lines[1].Status);
         Assert.True(File.Exists(Path.Combine(lib.PatchFolder(patch.Id), patch.Lines[1].SelectedTake!.WavPath)));
     }
 }

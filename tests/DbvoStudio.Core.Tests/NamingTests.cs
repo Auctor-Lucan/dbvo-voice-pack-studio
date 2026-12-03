@@ -102,6 +102,7 @@ public class TagPlacementTests
         => Assert.Equal(expected, DbvoStudio.Core.Naming.SpokenText.AddTagsAfterLeading(text, new[] { "[whispers]" }, replace));
 }
 
+[Collection("PlayerNameSetting")] // changes a setting other tests read: never at the same time as them
 public class PlayerNameDefaultTests
 {
     [Fact]

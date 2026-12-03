@@ -99,7 +99,7 @@ public sealed partial class Backend
                     x.Id, x.Name, x.Target, x.Gender, x.UpdatedUtc, x.LastExportUtc, multi = x.Pcht.Multi, prefix = x.Pcht.Prefix, slot = x.Spvs.Slot,
                     ddfMode = x.Ddf.Mode, ddfPacks = x.Ddf.Packs.Count, ppaWho = x.Ppa.Who, ppaName = x.Ppa.PackName, ostimWho = x.Ostim.Who, ostimName = OStimCatalog.VoiceName(x),
                     events = GrDone(x), lines = x.Events.Values.Sum(s => s.Lines.Count),
-                    total = x.Target == GruntTargets.Ddf ? GrCatalogFor(x).Cat.Events.Sum(e => e.Slots.Count) : GrCatalogFor(x).Cat.Events.Count,
+                    total = GrTotal(x),
                 }).ToList());
             case "grunts.create":
                 return await Locked(() =>
@@ -379,11 +379,23 @@ public sealed partial class Backend
     }
 
     /// <summary>How far a project is: events with audio (PCHT, SPVS, PPA); for DDF, lines with audio (a topic is done when every line is).</summary>
+    // The project list, with the project page's rule: an event (topic, group) has audio when every line it needs has audio;
+    // skipped events count neither way. DDF counts lines. (Files missing on disk aren't checked here, to keep the list fast.)
     private int GrDone(GruntProject x)
     {
-        if (x.Target != GruntTargets.Ddf) return x.Events.Count(kv => kv.Value.Lines.Count > 0);
         var cat = GrCatalogFor(x).Cat;
-        return cat.Events.Sum(e => x.Events.TryGetValue(e.Id, out var st) ? e.Slots.Count(s => st.Lines.Any(l => l.Slot == s.Id)) : 0);
+        bool Skipped(GruntEventDef e) => x.Events.TryGetValue(e.Id, out var st) && st.Skipped;
+        bool Has(GruntEventDef e, string slot) => x.Events.TryGetValue(e.Id, out var st) && st.Lines.Any(l => l.Slot == slot);
+        if (x.Target == GruntTargets.Ddf) return cat.Events.Where(e => !Skipped(e)).Sum(e => e.Slots.Count(s => Has(e, s.Id)));
+        return cat.Events.Count(e => !Skipped(e) && x.Events.TryGetValue(e.Id, out var st)
+            && (e.Kind == "slots" ? e.Slots.All(s => st.Lines.Any(l => l.Slot == s.Id)) : st.Lines.Count > 0));
+    }
+
+    private int GrTotal(GruntProject x)
+    {
+        var cat = GrCatalogFor(x).Cat;
+        var live = cat.Events.Where(e => !(x.Events.TryGetValue(e.Id, out var st) && st.Skipped));
+        return x.Target == GruntTargets.Ddf ? live.Sum(e => e.Slots.Count) : live.Count();
     }
 
     // ------------------------------------------------------------------ dto
@@ -401,7 +413,8 @@ public sealed partial class Backend
             int missing = lines.Count(l => !File.Exists(GruntService.SourcePath(l, folder)));
             int need = e.Kind == "slots" ? e.Slots.Count : 0;
             // Slots: only lines on a slot the event has count (a DDF line whose entry was removed from your copy doesn't).
-            int have = e.Kind == "slots" ? lines.Count(l => e.Slots.Any(s => s.Id == l.Slot)) : lines.Count;
+            // Slots with at least one line (two lines on one slot don't make up for an empty slot).
+            int have = e.Kind == "slots" ? e.Slots.Count(s => lines.Any(l => l.Slot == s.Id)) : lines.Count;
             string status = st?.Skipped == true ? "skipped" : missing > 0 ? "broken" : lines.Count == 0 ? "empty" : e.Kind == "slots" ? (have >= need ? "full" : "partial") : "full";
             return new
             {
@@ -1342,6 +1355,31 @@ public sealed partial class Backend
                     foreach (var other in others) GrDeleteTry(proj, other);
                     if (deleteAfterSave != null) try { File.Delete(deleteAfterSave); } catch { }
                     return new { line = GrLineDto(line, folder), project = GrDto(proj) };
+                });
+            case "grunts.commitAll":
+                // Every try becomes a line of its own (events that take any number of lines; not a part or a line being redone).
+                return await Locked(() =>
+                {
+                    var (proj, ev, key, d) = GrDraft(p, false);
+                    if (ev.Kind == "slots" || d.ReplaceLineId.Length > 0) throw new InvalidOperationException("This event takes one take per part: pick the try to save.");
+                    if (p.TryGetProperty("subtitle", out var su) && su.ValueKind == JsonValueKind.String) d.Subtitle = su.GetString()!;
+                    var folder = GrFolder(proj);
+                    var st = GruntService.State(proj, ev.Id);
+                    int n = 0;
+                    foreach (var t in d.Tries.ToList())
+                    {
+                        var src = Path.Combine(folder, t.File);
+                        if (!File.Exists(src)) continue; // a try whose audio is gone is skipped (and reported below)
+                        var rel = GruntBulk.CopyToNewTake(src, folder, ev.Id, move: true);
+                        st.Lines.Add(new GruntLine { Source = rel, Origin = "generated", Text = d.Subtitle.Trim(), Spoken = t.Spoken, DurationSeconds = t.Seconds, SampleRate = 44100, Channels = 1 });
+                        n++;
+                    }
+                    if (n == 0) throw new InvalidOperationException("The tries' audio files are gone; make new tries.");
+                    int missing = d.Tries.Count - n;
+                    st.Skipped = false;
+                    proj.Drafts.Remove(key);
+                    _lib.Save(proj);
+                    return new { saved = n, missing, project = GrDto(proj) };
                 });
             default: return await DispatchGruntKinds(m, p);
         }

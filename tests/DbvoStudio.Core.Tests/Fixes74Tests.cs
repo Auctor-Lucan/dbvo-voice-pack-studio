@@ -25,7 +25,8 @@ public class Fixes74Tests
         var edited = Phase2Service.Eligible(patch, false, null, edited: true).Select(l => l.LineId).ToList();
 
         Assert.Equal(new[] { "none", "failedNoTake" }, missing);
-        Assert.Equal(new[] { "tagged", "failedWithTake" }, edited);
+        // 12.4.0: a line whose last attempt failed is only Failed; Generate options has its own Failed choice.
+        Assert.Equal(new[] { "tagged" }, edited);
         Assert.Equal(5, Phase2Service.Eligible(patch, true).Count);
     }
 }

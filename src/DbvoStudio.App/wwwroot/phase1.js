@@ -387,7 +387,7 @@ export async function modView(id) {
     const acc = l.suggested && l.final !== l.suggested ? h('button.icon-btn', { title: 'Use the script\'s suggestion: ' + l.suggested, onclick: () => act(l, 'accept') }, '✓') : null;
     const rev = l.final != null && l.final !== l.original && l.status !== 'Removed' ? h('button.icon-btn', { title: 'Undo: back to the original text', onclick: () => act(l, 'revert') }, '↶') : null;
     const n = (l.variants || []).length;
-    const it = l.status !== 'Removed' && !l.isPlayerName && (n || l.hasOtherAlias)
+    const it = l.status !== 'Removed' && (n || l.hasOtherAlias || l.isPlayerName)
       ? h('button.iter-chip' + (n ? '.on' : ''), { title: n ? `${n} iteration(s) go into the topic file:\n${l.variants.slice(0, 12).join('\n')}${n > 12 ? '\n…' : ''}\nClick to change them.` : 'Add iterations: the line written out every way it shows in game (each name or place the alias can be). The line itself stays as it is.', onclick: (e) => { e.stopPropagation(); iterationsDialog([l]); } }, n ? `${n} iter.` : '+ Iter.')
       : null;
     return acc || rev || it ? h('span.spoken-wrap', inp, acc, rev, it) : inp;
@@ -395,7 +395,7 @@ export async function modView(id) {
 
   // ---- Iterations: write an <Alias=…> line out as every name or place it can show in game. Each becomes its own topic line.
   const ALIAS_RX = /<Alias(?:\.(\w+))?\s*=\s*([^>]+?)\s*>/gi;
-  const aliasesOf = (t) => [...(t || '').matchAll(ALIAS_RX)].map((m) => m[2]).filter((a) => a.toLowerCase() !== 'player');
+  const aliasesOf = (t) => [...(t || '').matchAll(ALIAS_RX)].map((m) => m[2]);
   const baseText = (l) => (l.final && aliasesOf(l.final).length ? l.final : l.original);
   function expand(text, values) {
     const names = [...new Set(aliasesOf(text).map((a) => a.toLowerCase()))];
@@ -403,20 +403,23 @@ export async function modView(id) {
     let combos = [{}];
     for (const n of names) {
       const vals = values[n] || [];
+      // A line with other aliases too keeps <Alias=Player> as it is while no player names are given (as before).
+      if (!vals.length && n === 'player' && names.length > 1) continue;
       if (!vals.length) return [];
       const next = [];
       for (const c of combos) for (const v of vals) { next.push({ ...c, [n]: v }); if (next.length > 500) break; }
       combos = next;
     }
+    // Only the alias changes: every other character, double spaces included, stays exactly as the topic text has it
+    // (DBVO names the file after the in-game text, so "Delighted.  My" needs its two spaces).
     out = combos.map((c) => text.replace(ALIAS_RX, (m, mod, name) => {
-      if (name.toLowerCase() === 'player') return m;
       const v = c[name.toLowerCase()] || m;
       return /^cap/i.test(mod || '') ? v.charAt(0).toUpperCase() + v.slice(1) : v;
-    }).replace(/\s{2,}/g, ' ').trim());
+    }).trim());
     return [...new Set(out)];
   }
   async function iterationsDialog(lines) {
-    lines = lines.filter((l) => l.status !== 'Removed' && !l.isPlayerName);
+    lines = lines.filter((l) => l.status !== 'Removed');
     if (!lines.length) { toast('No lines to add iterations to.', true); return; }
     const saved = mod.aliasValues || {};
     const names = [];
@@ -424,7 +427,10 @@ export async function modView(id) {
     const inputs = {};
     const aliasRows = names.map((n) => {
       const key = Object.keys(saved).find((k) => k.toLowerCase() === n.toLowerCase());
-      const inp = h('input', { type: 'text', value: key ? saved[key].join(', ') : '', placeholder: 'e.g. Whiterun, Markarth, Riften (comma between them)', style: { width: '100%' } });
+      const isPlayer = n.toLowerCase() === 'player';
+      const inp = isPlayer
+        ? h('textarea', { rows: 5, placeholder: 'Player names: one per line, or with commas between them (e.g. Alessandra, Alex)', style: { width: '100%' } }, key ? saved[key].join('\n') : '')
+        : h('input', { type: 'text', value: key ? saved[key].join(', ') : '', placeholder: 'e.g. Whiterun, Markarth, Riften (comma between them)', style: { width: '100%' } });
       inp.addEventListener('input', update);
       inputs[n.toLowerCase()] = inp;
       return h('div.col', { style: { gap: '3px' } }, h('div.field-label.mono', { style: { textTransform: 'none', letterSpacing: 0 } }, `<Alias=${n}>`), inp);
@@ -700,7 +706,7 @@ export async function modView(id) {
         c.unreviewed ? h('span', { style: { color: 'var(--bad)' } }, ` · ${c.unreviewed} flagged not reviewed`) : null),
       helpButton('fix-voice-and-exclude'),
       (() => {
-        const pool = (sel.length ? sel.map((k) => plugin.lines.find((x) => x.key === k)).filter(Boolean) : visibleLines()).filter((l) => l.hasOtherAlias && !l.isPlayerName && l.status !== 'Removed');
+        const pool = (sel.length ? sel.map((k) => plugin.lines.find((x) => x.key === k)).filter(Boolean) : visibleLines()).filter((l) => (l.hasOtherAlias || l.isPlayerName) && l.status !== 'Removed');
         return pool.length ? h('button.btn.sm', { title: `Write the alias lines ${sel.length ? 'you ticked' : 'shown'} out as every name or place they can show in game (one topic line each). The lines themselves are not changed.`, onclick: () => iterationsDialog(pool) }, `Iterations for ${pool.length} alias line(s)…`) : null;
       })(),
       h('div.spacer'),
@@ -741,7 +747,8 @@ export async function modView(id) {
   function helpFor(l) {
     if (l.isPlayerName) {
       return h('div.help.warn',
-        h('p', h('b', 'Player name line. '), 'The subtitle shows the player\'s chosen name where <Alias=Player> is, so it can\'t be voiced in this patch. DBVO modders voice these in separate player-name patches: one topic file per name, with the alias replaced by that name.'),
+        h('p', h('b', 'Player name line. '), 'The subtitle shows the player\'s chosen name where <Alias=Player> is, so the line itself can\'t be voiced. DBVO modders voice these in player-name patches, with the alias replaced by each name.'),
+        h('p', 'To make that patch here: tick the lines (or show them with the Player names filter) and use ', h('b', 'Iterations'), ' to give your list of player names. Each line is then written out once per name, and those are voiced in Phase 2.'),
         h('p', 'Export the line below. It is saved as a topic .txt in your ', h('b', 'Downloads'), ' folder; add it to your master player-name topic file. More player-name lines to patch are collected on the ', h('b', 'DBVO Repository'), ' mod page on Nexus Mods.'),
         l.needsOverride ? h('p', 'The script also reformatted this line, so the formatted version goes into the DBVO Fix plugin.') : null);
     }

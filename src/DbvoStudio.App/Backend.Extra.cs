@@ -289,6 +289,8 @@ public sealed partial class Backend
                 });
 
             case "patch.importFuz": return StartImportFuz(S(p, "id"));
+            case "patch.historyCheck": return await HistoryCheck(S(p, "id"));
+            case "patch.historyRestore": return StartHistoryRestore(S(p, "id"));
             case "patch.purgeTakes":
                 return await Locked(() =>
                 {
@@ -568,6 +570,10 @@ public sealed partial class Backend
             excluded = x.Lines.Count(l => l.Excluded && !l.IsOmitted),
             unreviewed = its.Sum(m => m.Unreviewed),
             charsLeft = pending.Where(l => x.Kind != "vc" || l.SourceWav == null).Sum(l => l.Spoken.Length),
+            // What ElevenLabs is sent (pronunciation rules applied, leading [tags] left out where they go as context): the list
+            // turns it into credits with the rate each voice pack's model was charged (state.creditRates).
+            sentLeft = voice == null || voice.Engine != "elevenlabs" ? (int?)null : Phase2Service.SentCharacters(pending.Where(l => x.Kind != "vc" || l.SourceWav == null),
+                Phase2Service.MergePronunciations(_settings.Pronunciations, voice.Pronunciations), voice.Eleven.ModelId, x.TagsAsContext && x.Kind != "vc"),
             secondsLeft = x.Kind == "vc" ? pending.Count(l => l.SourceWav != null) : 0,
             noSource = x.Kind == "vc" ? x.Lines.Count(l => !l.IsOmitted && !l.Excluded && l.SelectedTakeId == null && l.SourceWav == null) : 0,
             warnings,
@@ -683,6 +689,69 @@ public sealed partial class Backend
             catch (Exception ex)
             {
                 App.Log("Import .fuz failed: " + ex);
+                Emit("jobDone", new { kind = "import", patchId = id, ok = false, message = FriendlyError.From(ex) });
+            }
+            finally { _jobCts = null; }
+        });
+        return true;
+    }
+
+    private ElevenLabsClient HistoryClient()
+    {
+        var key = Secrets.Unprotect(_settings.ElevenLabsApiKey);
+        if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("ElevenLabs needs your API key, and none is saved. Add it in Global Settings → General & tools → ElevenLabs.");
+        return new ElevenLabsClient(key);
+    }
+
+    /// <summary>Takes with no audio file, and how many of them your ElevenLabs history still has (reads only, no credits).</summary>
+    private async Task<object> HistoryCheck(string id)
+    {
+        if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Wait for it to finish, or press Cancel there.");
+        var patch = LoadPatch(id);
+        var voice = LoadVoice(patch.VoicePackId);
+        var svc = new Phase2Service(_lib, Runtime());
+        int missing = svc.TakesWithoutAudio(patch).Count;
+        if (missing == 0) return new { missing, found = 0 };
+        using var client = HistoryClient();
+        var m = await svc.MatchHistoryAsync(patch, voice, client, CancellationToken.None);
+        App.Log($"ElevenLabs history check for {patch.Name}: {m.Missing} takes without audio, {m.Listed} history items read, {m.Found.Count} matched.");
+        string? details = null;
+        try
+        {
+            details = Path.Combine(_lib.Root, "cache", "history-check.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(details)!);
+            File.WriteAllText(details, m.Details);
+        }
+        catch (Exception ex) { App.Log("Writing history-check.txt failed: " + ex.Message); details = null; }
+        return new { missing = m.Missing, found = m.Found.Count, listed = m.Listed, details };
+    }
+
+    private object StartHistoryRestore(string id)
+    {
+        if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Wait for it to finish, or press Cancel there.");
+        _jobCts = NewJob();
+        var ct = _jobCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var patch = LoadPatch(id);
+                var voice = LoadVoice(patch.VoicePackId);
+                var svc = new Phase2Service(_lib, Runtime());
+                var progress = new DirectProgress<GenerationProgress>(g => Emit("progress", new { kind = "import", g.Done, g.Total, g.Failed, g.Current, g.Message }));
+                progress.Report(new GenerationProgress(0, 0, 0, null, "Reading your ElevenLabs history"));
+                using var client = HistoryClient();
+                var m = await svc.MatchHistoryAsync(patch, voice, client, ct);
+                _lib.Backup("before-history-restore", _settings.BackupsToKeep, routine: true);
+                var (ok, failed) = await svc.RestoreFromHistoryAsync(patch, voice, client, Tools(), m, progress, ct, _gate);
+                int notFound = m.Missing - m.Found.Count;
+                Emit("jobDone", new { kind = "import", patchId = id, ok = failed == 0, message = $"{ok} take(s) have their audio back from ElevenLabs history."
+                    + (failed > 0 ? $" {failed} failed (the line shows why)." : "") + (notFound > 0 ? $" {notFound} weren't in your history." : "") });
+            }
+            catch (OperationCanceledException) { Emit("jobDone", new { kind = "import", patchId = id, ok = false, message = "Cancelled. Takes done so far keep their audio; run it again for the rest." }); }
+            catch (Exception ex)
+            {
+                App.Log("Audio from ElevenLabs history failed: " + ex);
                 Emit("jobDone", new { kind = "import", patchId = id, ok = false, message = FriendlyError.From(ex) });
             }
             finally { _jobCts = null; }

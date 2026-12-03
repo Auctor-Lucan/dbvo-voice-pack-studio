@@ -585,6 +585,8 @@ public class Phase2Line
     [JsonIgnore] public bool IsMissing => Takes.Count == 0;
     /// <summary>Edited: the line has takes, but its spoken text changed since the take in use (or the last attempt failed).</summary>
     [JsonIgnore] public bool IsEdited => Takes.Count > 0 && (Status is Phase2Status.Stale or Phase2Status.Failed || (SelectedTake is { } t && t.SpokenText != Spoken));
+    /// <summary>Edited since take, failed lines left out (they are only Failed): Phase 2 and NPC Revoice. Voiced Books still uses <see cref="IsEdited"/>.</summary>
+    [JsonIgnore] public bool IsTextEdited => Takes.Count > 0 && Status != Phase2Status.Failed && (Status == Phase2Status.Stale || (SelectedTake is { } t && t.SpokenText != Spoken));
 
     /// <summary>After the spoken text or the selected take changed: Generated when the take says the current text, else Stale.</summary>
     public void RefreshStale()

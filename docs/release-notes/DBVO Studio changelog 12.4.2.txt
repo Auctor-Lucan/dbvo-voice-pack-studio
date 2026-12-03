@@ -1,0 +1,2 @@
+Version 12.4.2
+- Phase 1: player-name lines (<Alias=Player>) can now get iterations, so you can make a player-name patch in the app. Tick the lines (all of them at once if you like), choose Iterations and paste your list of player names, one per line or with commas. Each line is written out once per name and voiced in Phase 2; the line with the alias itself stays unvoiced. The names are remembered for the mod.

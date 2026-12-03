@@ -169,7 +169,7 @@ public sealed partial class Backend
 
     private static readonly Dictionary<string, string> JobMethods = new()
     {
-        ["patch.generate"] = "Generate (Phase 2)", ["patch.buildFuz"] = "Build .fuz", ["patch.importFuz"] = "Import .fuz", ["patch.importLegacy"] = "Import a voice pack",
+        ["patch.generate"] = "Generate (Phase 2)", ["patch.buildFuz"] = "Build .fuz", ["patch.importFuz"] = "Import .fuz", ["patch.historyRestore"] = "Audio from ElevenLabs history",["patch.importLegacy"] = "Import a voice pack",
         ["patch.qa"] = "Check takes (Phase 2)", ["revoice.qa"] = "Check takes (NPC Revoice)", ["revoice.generate"] = "Generate (NPC Revoice)", ["revoice.export"] = "Export (NPC Revoice)",
         ["revoice.scan"] = "Scan (NPC Revoice)", ["revoice.orphansWhisper"] = "Transcribe orphans", ["books.generate"] = "Generate (Voiced Books)", ["books.export"] = "Export (Voiced Books)",
         ["books.scan"] = "Scan (Voiced Books)", ["fomod.build"] = "Build FOMOD", ["wavlip.run"] = "WAV to LIP", ["grunts.export"] = "Export (Player Grunts)",

@@ -65,9 +65,9 @@ export async function revoiceView(id) {
   let filter = 'all', speakerFilter = store.get('rv-speaker:' + id, ''), search = '';
   if (speakerFilter && !proj.speakers.some((x) => x.key === speakerFilter)) speakerFilter = '';
   let pendingScroll = store.get('rv-scroll:' + id, 0);
-  // Missing: no take at all (a line with takes is never missing). Edited: has takes, but the text changed since (or the last attempt failed).
+  // Not generated: no take at all. Edited: has takes, but the text changed since. A line whose last attempt failed is only Failed (like Phase 2).
   const isMissing = (l) => !l.takes.length;
-  const isEdited = (l) => l.takes.length > 0 && (l.status === 'Stale' || l.status === 'Failed');
+  const isEdited = (l) => l.takes.length > 0 && l.status === 'Stale';
   const setTab = (v) => { tab = v; store.set('rv-tab:' + id, v); renderAll(); };
   const setSpeaker = (k) => { speakerFilter = k; store.set('rv-speaker:' + id, k); };
   // Takes that are not in the output folder yet (never exported, or the line has another take since).
@@ -95,7 +95,7 @@ export async function revoiceView(id) {
   function renderHead() {
     updateExpNew();
     // Credits show on every tab, filled once (the button keeps itself up to date).
-    const needs = () => proj.lines.filter((l) => !l.excl && !l.gone && isMissing(l)).reduce((a, l) => a + l.spoken.length, 0);
+    const needs = () => rpc('credits.needs', { kind: 'revoice', id });
     clear(creditsSlot).append(creditsEl || (creditsEl = creditsButton(needs, 'This project')));
     const exp = h('button.btn.accent.export-btn', { title: 'Write the chosen takes as .fuz files at the game\'s paths. "new" counts takes that are not in the output folder yet.', }, icon('export', { size: 15 }), 'Export .fuz', expNew, ' ▾');
     exp.addEventListener('click', () => popupMenu(exp, [
@@ -423,6 +423,32 @@ export async function revoiceView(id) {
     return h('span.row.voice-cell', { style: { gap: '4px', flexWrap: 'nowrap' } }, engSel, vSel);
   }
 
+  // Credits per speaker / voice, worked out by the server like the confirmation before generating (characters sent ×
+  // what your recent takes with that model were charged). Asked for again at most every 5 s; the page redraws only when
+  // the numbers changed.
+  let credInfo = null, credBusy = false;
+  function wantCredits(kind, redraw) {
+    if (credBusy || (credInfo && Date.now() - credInfo.at < 5000)) return;
+    credBusy = true;
+    rpc('credits.needs', { kind, id }).then((r) => {
+      const changed = !credInfo || JSON.stringify(r.perKey || {}) !== JSON.stringify(credInfo.perKey);
+      credInfo = { at: Date.now(), perKey: r.perKey || {} };
+      if (changed) redraw();
+    }).catch(() => {}).finally(() => { credBusy = false; });
+  }
+  /** "≈ 1,234 credits" (characters on hover), or the characters while the rate isn't known or the voice isn't ElevenLabs. */
+  const creditsText = (key, chars, suffix = '') => {
+    const c = credInfo && credInfo.perKey[key];
+    if (c && c.credits != null) return h('span', { title: `${c.characters.toLocaleString()} characters sent to ElevenLabs × what your recent takes with this model were charged` }, `≈ ${c.credits.toLocaleString()} credits${suffix}`);
+    return h('span', { title: 'Characters still to generate. Credits show here once the voice is an ElevenLabs voice and your takes with its model tell the app its rate.' }, `${chars.toLocaleString()} chars${suffix}`);
+  };
+  /** The credits of several keys together, or null when any of them isn't known. */
+  const creditsSum = (keys) => {
+    let s = 0;
+    for (const k of keys) { const c = credInfo && credInfo.perKey[k]; if (!c || c.credits == null) return null; s += c.credits; }
+    return s;
+  };
+
   // Per speaker: lines still to make (no take, failed, or text changed) and their characters.
   function speakerStats() {
     const m = new Map();
@@ -442,6 +468,7 @@ export async function revoiceView(id) {
     if (!proj.speakers.length) { wrap.append(h('div.empty', h('h2', 'No speakers yet'), h('div', 'Scan first (Setup).'))); return wrap; }
     if (Object.values(voiceLists).every((x) => x == null)) loadVoices();
     const stats = speakerStats();
+    wantCredits('revoice', () => { if (tab === 'speakers') renderAll(); });
     const stateOf = (sp) => { const st = stats.get(sp.key) || { active: 0, left: 0 }; return sp.skip ? 3 : !hasVoice(sp) ? 1 : st.left ? 0 : 2; };
     // Unfinished speakers with a voice first, then those that still need a voice, then finished, then skipped.
     const list = proj.speakers.map((sp, i) => ({ sp, i, state: stateOf(sp) })).sort((a, b) => a.state - b.state || a.i - b.i);
@@ -452,7 +479,7 @@ export async function revoiceView(id) {
     const STATE = [['In progress', ''], ['Needs a voice', 'warn'], ['Finished', 'ok'], ['Skipped', '']];
     const tbl = h('table.tbl.speakers-tbl',
       h('thead', h('tr', h('th', 'Speaker'), h('th', 'Voice type'), h('th', { title: 'Lines with a current take, out of the lines to make (excluded lines don\'t count)' }, 'Progress'),
-        h('th', { title: 'Characters still to generate ≈ ElevenLabs credits' }, 'Left'), h('th', { title: 'Engine and voice for this speaker' }, 'Voice'), h('th', { title: 'Leave this speaker\'s lines alone (not generated or exported)' }, 'Skip'), h('th', ''))),
+        h('th', { title: 'What this speaker still needs: ElevenLabs credits for ElevenLabs voices (characters sent × what your recent takes with that model were charged), else characters' }, 'Left'), h('th', { title: 'Engine and voice for this speaker' }, 'Voice'), h('th', { title: 'Leave this speaker\'s lines alone (not generated or exported)' }, 'Skip'), h('th', ''))),
       h('tbody', list.map(({ sp, state }) => {
         const st = stats.get(sp.key) || { active: 0, left: 0, chars: 0 };
         const done = st.active - st.left;
@@ -463,7 +490,7 @@ export async function revoiceView(id) {
           h('td.mono', sp.voiceType),
           h('td', { title: `${done} of ${st.active} line(s) have a take${st.left ? `; ${st.left} missing` : ''}${st.edited ? `; ${st.edited} edited since their take` : ''}` },
             h('div.row', { style: { gap: '8px', flexWrap: 'nowrap' } }, h('div.pbar' + (state === 2 ? '.full' : ''), h('i', { style: { width: pct + '%' } })), h('span.mono.faint', `${done}/${st.active}`))),
-          h('td.mono', state === 2 ? h('span', { style: { color: 'var(--ok)' } }, '✓') : st.chars.toLocaleString()),
+          h('td.mono', state === 2 ? h('span', h('span', { style: { color: 'var(--ok)' } }, '✓'), st.edited ? h('span', { style: { color: 'var(--warn)' }, title: 'Lines with a take whose spoken text changed since (Lines tab → Edited since take)' }, ` · ${st.edited} edited`) : null) : st.left ? creditsText(sp.key, st.chars) : '0'),
           h('td', voicePick(sp), state === 1 ? h('div', { style: { color: 'var(--warn)', fontSize: '12px', marginTop: '2px' } }, 'Needs a voice') : null),
           h('td', switchEl(sp.skip, async (v) => { try { proj.speakers = await rpc('revoice.speaker', { id, key: sp.key, skip: v }); renderAll(); } catch (e) { fail(e); } }, '', { title: 'Skip this speaker' })),
           h('td', h('button.btn.sm.ghost', { title: 'Show this speaker\'s lines', onclick: () => { setSpeaker(sp.key); filter = 'all'; setTab('lines'); } }, 'Lines →')));
@@ -479,7 +506,13 @@ export async function revoiceView(id) {
         n[2] ? h('span', { style: { color: 'var(--ok)' } }, `${n[2]} finished`) : null,
         n[3] ? h('span.faint', `${n[3]} skipped`) : null,
         h('div.spacer'),
-        h('span.faint', { title: 'Characters still to generate for speakers that are not skipped ≈ ElevenLabs credits' }, `${charsLeft.toLocaleString()} characters left`)),
+        (() => {
+          const open = list.filter((x) => x.state < 2 && (stats.get(x.sp.key) || { left: 0 }).left);
+          const cr = creditsSum(open.map((x) => x.sp.key));
+          return cr != null && open.length
+            ? h('span.faint', { title: `What the speakers that are not skipped still need: ${charsLeft.toLocaleString()} characters of spoken text` }, `≈ ${cr.toLocaleString()} credits left`)
+            : h('span.faint', { title: 'Characters still to generate for speakers that are not skipped (credits show once every speaker with lines left has an ElevenLabs voice with a known rate)' }, `${charsLeft.toLocaleString()} characters left`);
+        })()),
       h('div.section.speakers-sec', h('div.section-body', tbl)));
     return wrap;
   }
@@ -562,7 +595,8 @@ export async function revoiceView(id) {
       all: L.length,
       todo: L.filter((l) => !l.excl && !l.gone && isMissing(l)).length,
       edited: L.filter((l) => !l.excl && !l.gone && isEdited(l)).length,
-      done: L.filter((l) => l.sel).length,
+      done: L.filter((l) => l.sel && !l.excl && !l.gone).length,
+      active: L.filter((l) => !l.excl && !l.gone).length,
       failed: L.filter((l) => l.status === 'Failed').length,
       orig: L.filter((l) => l.original).length,
       silent: L.filter((l) => !l.original).length,
@@ -576,7 +610,7 @@ export async function revoiceView(id) {
   function visible() {
     const q = search.toLowerCase();
     return proj.lines.filter((l) => (!speakerFilter || l.speaker === speakerFilter)
-      && (filter === 'all' || (filter === 'todo' && !l.excl && !l.gone && isMissing(l)) || (filter === 'edited' && !l.excl && !l.gone && isEdited(l)) || (filter === 'done' && l.sel) || (filter === 'failed' && l.status === 'Failed')
+      && (filter === 'all' || (filter === 'todo' && !l.excl && !l.gone && isMissing(l)) || (filter === 'edited' && !l.excl && !l.gone && isEdited(l)) || (filter === 'done' && l.sel && !l.excl && !l.gone) || (filter === 'failed' && l.status === 'Failed')
         || (filter === 'orig' && l.original) || (filter === 'silent' && !l.original) || (filter === 'unsure' && l.cert !== 'Exact') || (filter === 'marked' && l.marked) || (filter === 'approved' && l.approved) || (filter === 'qa' && qaFlagged(l)) || (filter === 'excl' && l.excl))
       && (!q || l.text.toLowerCase().includes(q) || l.spoken.toLowerCase().includes(q) || (l.stem || '').toLowerCase().includes(q) || l.speakerName.toLowerCase().includes(q) || (l.quest || '').toLowerCase().includes(q)));
   }
@@ -585,7 +619,7 @@ export async function revoiceView(id) {
     // Like Phase 2: a filter only shows when it has lines (All and the active one always show).
     const chip = (k, label, tip) => (k === 'all' || filter === k || c[k] ? h('button.chip' + (filter === k ? '.on' : ''), { title: tip, onclick: () => { filter = k; renderFilters(); grid.setRows(visible()); } }, label, ' ', h('span.n', String(c[k]))) : null);
     clear(filters).append(
-      chip('all', 'All', 'Every voice file to make'), chip('todo', 'Missing', 'No take yet'), chip('edited', 'Edited since take', 'Has a take, but the spoken text changed since (or the last attempt failed)'), chip('done', 'Generated', 'Has a take'),
+      chip('all', 'All', 'Every voice file to make'), chip('todo', proj.voiceChanger ? 'Not converted' : 'Not generated', 'No take yet'), chip('edited', 'Edited since take', 'Has a take, but the spoken text changed since'), chip('done', proj.voiceChanger ? 'Converted' : 'Generated', 'Has a take (excluded lines not counted)'),
       chip('failed', 'Failed', 'The last attempt failed'), chip('orig', 'Has current file', 'The game plays a file for this line now (▶ in the Now column)'),
       chip('silent', 'Silent now', 'No voice file yet: subtitles only in game'), chip('unsure', 'Speaker unsure', 'The speaker was worked out as probable or unknown — check before generating'),
       chip('marked', 'Flagged', 'Flagged to revisit'), chip('qa', 'QA flagged', 'Check takes flagged the take in use: words differ, too quiet or clipping'), chip('approved', 'Approved', 'Approved in Review'), chip('excl', 'Excluded', 'Left out of generation and export'),
@@ -705,28 +739,30 @@ export async function revoiceView(id) {
     const chars = (a) => a.reduce((n, l) => n + l.spoken.length, 0);
     const miss = L.filter((l) => can(l) && isMissing(l));
     const edl = L.filter((l) => can(l) && isEdited(l));
+    const failedL = L.filter((l) => can(l) && l.status === 'Failed');
     const tickedL = sel.map((x) => index.get(x)).filter((l) => l && can(l));
     const flagged = L.filter((l) => l.marked && can(l));
     const unsure = L.filter((l) => l.cert !== 'Exact' && can(l));
     const all = L.filter(can);
     const who = speakerFilter ? (proj.speakers.find((x) => x.key === speakerFilter) || {}).name : '';
     const genBtn = generateButton({
-      running: app.job && app.job.kind === 'generate', label: proj.voiceChanger ? 'Convert options' : 'Generate options',
+      running: app.job && app.job.kind === 'generate', icon: 'regen', label: proj.voiceChanger ? 'Convert options' : 'Generate options',
       title: (who ? `Only ${who}'s lines (the speaker picked in the toolbar). ` : '') + 'Choose what to generate. You see the count, characters and every setting before any credits are spent.',
       items: () => [
-        { key: 'missing', label: 'Missing', count: miss.length, chars: chars(miss), desc: 'Lines without any take yet. A line with a take is never missing.' },
-        { key: 'edited', label: 'Edited', count: edl.length, chars: chars(edl), desc: 'A new take for each line whose spoken text changed since its take (tags added, words edited), or whose last attempt failed.' },
+        { key: 'missing', label: proj.voiceChanger ? 'Not converted' : 'Not generated', count: miss.length, chars: chars(miss), desc: 'Lines without any take yet. A line with a take is never in this list.' },
+        { key: 'edited', label: 'Edited', count: edl.length, chars: chars(edl), desc: 'A new take for each line whose spoken text changed since its take (tags added, words edited).' },
+        { key: 'failed', label: 'Failed', count: failedL.length, chars: chars(failedL), desc: 'A new take for each line whose last attempt failed.' },
         { key: 'ticked', label: 'Ticked', count: tickedL.length, chars: chars(tickedL), desc: 'A new take for each ticked line.' },
         { key: 'flagged', label: 'Flagged', count: flagged.length, chars: chars(flagged), desc: 'A new take for each line you flagged to revisit.' },
         { key: 'unsure', label: 'Speaker unsure', count: unsure.length, chars: chars(unsure), desc: 'Lines whose speaker was worked out as probable or unknown. Check the speaker first: a wrong speaker means a wrong voice.' },
         { key: 'all', label: who ? `All of ${who}'s lines` : 'All lines', count: all.length, chars: chars(all), warn: true, desc: 'A new take for every line of speakers with a voice (not excluded or skipped). Uses the most credits; earlier takes stay.' },
       ],
       onPick: (k) => k === 'missing' ? generate('missing') : k === 'edited' ? generate('edited') : k === 'flagged' ? generate('marked') : k === 'all' ? generate('all')
-        : generate('selected', (k === 'ticked' ? tickedL : unsure).map((l) => l.id)),
+        : generate('selected', (k === 'ticked' ? tickedL : k === 'failed' ? failedL : unsure).map((l) => l.id)),
     });
     clear(actions).append(
       helpButton('lines'),
-      h('span.stat', h('b', String(c.done)), ` / ${c.all} generated`, c.failed ? h('span', { style: { color: 'var(--bad)' } }, ` · ${c.failed} failed`) : '', ` · ${c.silent} silent now`, who ? h('span.faint', ` · ${who} only`) : ''),
+      h('span.stat', h('b', String(c.done)), ` / ${c.active} ${proj.voiceChanger ? 'converted' : 'generated'}`, c.failed ? h('span', { style: { color: 'var(--bad)' } }, ` · ${c.failed} failed`) : '', ` · ${c.silent} silent now`, who ? h('span.faint', ` · ${who} only`) : ''),
       h('div.spacer'),
       sel.length ? bulkBtn : null,
       h('button.btn' + (review ? '.review-on' : ''), { title: review ? 'End Review (Esc)' : 'Listen through the lines with the keyboard: Space plays, A approves and moves on, R makes a new take, F flags', onclick: () => setReview(!review) }, review ? '■ End review' : '▶ Review'),

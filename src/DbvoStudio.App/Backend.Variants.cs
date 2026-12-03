@@ -197,7 +197,7 @@ public sealed partial class Backend
                 {
                     object? dto = await Locked(() => VariantsDto(S(p, "voiceId")));
                     var voice = LoadVoice(S(p, "voiceId"));
-                    double? rate = voice.Engine == "elevenlabs" && !string.IsNullOrWhiteSpace(Secrets.Unprotect(_settings.ElevenLabsApiKey)) ? await CreditRate(voice.Eleven.ModelId) : null;
+                    double? rate = voice.Engine == "elevenlabs" ? (await RateFor(voice.Eleven.ModelId, CachedPatchLines())).Rate : null;
                     return new { data = dto, creditRate = rate };
                 }
             case "variants.line": return await Locked(() => VariantLineDto(S(p, "voiceId"), S(p, "key")));

@@ -239,6 +239,7 @@ public sealed partial class Phase2Service
             {
                 tl.SelectedTakeId = tl.Takes[0].Id;
                 tl.Status = Phase2Status.Generated;
+                tl.RefreshStale();
                 tl.NoAdopt = false;
             }
         }

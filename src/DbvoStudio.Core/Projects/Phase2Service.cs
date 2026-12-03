@@ -249,6 +249,25 @@ public sealed partial class Phase2Service
             result[key] = from;
             n++;
         }
+        // Text that differs only in spaces (an iteration whose double space was squeezed before 12.4.12, now written out as
+        // the topic text has it): the same words, so its takes carry over too, when exactly one old line matches.
+        static string Squeeze(string s) => System.Text.RegularExpressions.Regex.Replace(s.Trim(), @"\s+", " ");
+        var bySpaces = old.Values.Where(o => HasWork(o) && !result.ContainsKey(o.Key) && !claimed.Contains(o.Key))
+            .GroupBy(o => Squeeze(o.FinalLine), StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        foreach (var key in result.Keys.ToList())
+        {
+            var line = result[key];
+            if (old.ContainsKey(key) || line.Takes.Count > 0) continue;
+            if (!bySpaces.TryGetValue(Squeeze(line.FinalLine), out var c) || c.Count != 1 || !claimed.Add(c[0].Key)) continue;
+            var from = c[0];
+            from.Key = key;
+            from.FinalLine = line.FinalLine;
+            from.OriginalLine = line.OriginalLine;
+            from.Sources = line.Sources;
+            from.RefreshStale(); // the spoken text and takes are unchanged, so the take in use stays current
+            result[key] = from;
+            n++;
+        }
         return n;
     }
 
@@ -509,7 +528,7 @@ public sealed partial class Phase2Service
     /// <summary>Lines eligible for generation: not omitted, and (unless <paramref name="regenerate"/>) without a usable take.</summary>
     /// <summary>
     /// The lines a generation would make. regenerate: every line (or every listed one). Otherwise "missing" (no take at all)
-    /// or, with edited, the lines that have takes but whose spoken text changed since (or whose last attempt failed).
+    /// or, with edited, the lines that have takes but whose spoken text changed since (failed lines are left out: they have their own choice).
     /// </summary>
     public static List<Phase2Line> Eligible(DbvoPatch patch, bool regenerate, IEnumerable<string>? onlyLineIds = null, bool edited = false)
     {
@@ -518,7 +537,7 @@ public sealed partial class Phase2Service
             .Where(l => !l.Excluded)
             .Where(l => patch.Kind != "vc" || l.SourceWav != null || patch.TtsForMissing)
             .Where(l => only == null || only.Contains(l.LineId))
-            .Where(l => regenerate || only != null || (edited ? l.IsEdited : l.IsMissing))
+            .Where(l => regenerate || only != null || (edited ? l.IsTextEdited : l.IsMissing))
             .ToList();
     }
 
@@ -818,6 +837,9 @@ public sealed partial class Phase2Service
                 await saveLock.WaitAsync(CancellationToken.None);
                 try
                 {
+                    // An edit to this line made during the generation (the app applies those at once) never interleaves with this.
+                    lock (line)
+                    {
                     if (newTake != null && spec != null)
                     {
                         // A variant: starred (or left to listen to); the take in use stays, unless the line had none.
@@ -843,6 +865,7 @@ public sealed partial class Phase2Service
                         line.Status = Phase2Status.Generated;
                         line.LastError = null;
                         line.RefreshStale();
+                    }
                     }
                     if (save != null) save(); else _lib.Save(patch);
                     if (onLineDone != null) await onLineDone(line);

@@ -1,0 +1,2 @@
+Version 12.4.8
+- New: Phase 2 > Import > Lost audio from your ElevenLabs history. Takes whose audio file is missing (for example after a deleted patch is brought back from a backup) get their audio back from your ElevenLabs speech history, without using credits. It first says how many it found, then downloads them and makes each take's WAV and .lip again, with its Soften peaks and noise-reduced pauses.

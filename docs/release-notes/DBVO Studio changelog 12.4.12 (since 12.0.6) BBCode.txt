@@ -1,0 +1,48 @@
+Simple to update from earlier version. Your settings and projects are kept, because the app stores them in the DBVO Studio Library and in "LocalAppData\DBVOStudio", not in the DBVO.exe program folder. So:
+1. Close DBVO Studio if you have it open.
+2. Go to the folder where you have the DBVO Studio.exe. Replace all the files that folder.
+3. Start DBVO Studio.exe.
+--------------------------------------------------------------
+[b][size=4]Version 12.4.12 (changes since 12.0.6)[/size][/b]
+
+[b]Player Grunts Tool[/b]
+[list]
+[*]New pack kinds: Dynamic Dialogue Framework (DDF), Penetration Physics (PPA) and OStim voices, next to PC Head Tracking and Smart Player Voice System. They are separate kinds of pack; nothing converts between them. None of the three has been tested in game yet, and PPA is a beta mod whose page lists SkyrimNet as incompatible.
+[*]DDF: voice dialogue packs for your player, for NPC voice types or for single NPCs. Make your own copy of a pack to change, add or remove lines, and import existing DDF voice packs. A Female or Male voice hides the lines only the other sex says.
+[*]PPA: ready-made groups (moans, breathing, gagging, talk, reactions and orgasm) with PPA's own settings, groups of your own, packs for your player or for NPCs by voice type, NPC ID or race, and import of existing packs.
+[*]OStim: each voice becomes its own small ESL mod with sounds, dialogue, the voice set file and .fuz files with lip sync, used from OStim's menu, for your player, or for NPCs. Your own groups get a long "When it plays" list sorted under headings, Move up and Move down, and a warning when a broad group would hide a narrower one. An existing OStim voice set can be imported as a starting point.
+[*]Bulk tagging and bulk generation for DDF and PPA: the whole project, one pack, a topic or group, or the topics you pick. Generate shows the takes, characters and credits first, and Cancel keeps the takes already paid for.
+[*]The text-to-speech window has Save all N tries, which puts every try on the event as a line of its own.
+[*]Effects and Soften peaks on an imported take go on a copy inside the project; files in other mods are never changed.
+[*]The page head shows your ElevenLabs credits left.
+[/list]
+
+[b]Phase 1[/b]
+[list]
+[*]Player-name lines (<Alias=Player>) can get iterations, so you can make a player-name patch in the app: tick the lines, choose Iterations and paste your list of names. Each line is written out once per name and voiced in Phase 2.
+[*]Fixed: Iterations squeezed double spaces in the topic text, so a line like "Delighted.  My name is <Alias=Player>." got files named for "Delighted. My name is Alex.", which DBVO never plays. Only the alias is replaced now. Iterations saved earlier get their double spaces back when the app starts (a backup is made first), and Phase 2 keeps their takes, flags and other work. Export again with Overwrite to write the files under the right names.
+[/list]
+
+[b]Phase 2[/b]
+[list]
+[*]Export opens an Export window with six cards. The cards on the right also write the DBVO Fix plugins and topic file, shown by a blue Fix tile. The Export button is green at the far right, and Generate options has a ↻ icon (also in NPC Revoice and Voiced Books).
+[*]Delete names the patch, its voice pack and how many takes it has. A deleted patch waits 30 days in Deleted patches on the DBVO Patches page, with all its audio, and Restore puts it back as it was.
+[*]New: Import > Lost audio from your ElevenLabs history. Takes whose audio file is missing get it back from your ElevenLabs speech history without using credits, with their .lip, Soften peaks and noise-reduced pauses made again. It says how many it found before it starts.
+[*]Clearer counts: an Up to date filter, "Not generated" instead of "Missing", failed lines count only as Failed (with a Failed choice in Generate options), approved counts leave out omitted and excluded lines, Edit take > Save over removes the approval, and a new In-game line changed filter with an OK as is button.
+[*]Flags, approvals, exclusions and spoken text edits made during a bulk generation apply at once, instead of waiting behind every take still to be saved. Same in NPC Revoice and Voiced Books.
+[*]Patches made before 9.0.0 that still send leading [tags] in the billed text: the Studio offers to turn context on when it starts.
+[*]The Take column is now Takes, and Take creation sorts the lines by when their take was made.
+[/list]
+
+[b]Credits[/b]
+[list]
+[*]Credit predictions now use what your own takes with that model were actually charged, and leave out leading tags sent as context. Before, they counted every character as a credit and came out several times too high (on my plan v4 Turbo is charged about 0.24 credits per character, v4 about 0.48). This covers the credits popup, Generate options, the confirmation before generating, the Variants page and the DBVO Patches list.
+[*]NPC Revoice speakers, and Voiced Books narrators and voice types, show credits left instead of characters.
+[/list]
+
+[b]Other[/b]
+[list]
+[*]Fixed: after the Studio library was moved to another folder, reference sets could no longer be found and Phase 2 stopped omitting their lines. Open an affected patch once to fix it.
+[*]NPC Revoice and Voiced Books counts leave out excluded lines, and the Voiced Books editor has separate buttons for parts with no take and for edited parts.
+[*]User guide and PDF updated.
+[/list]

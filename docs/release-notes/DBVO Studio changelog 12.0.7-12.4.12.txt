@@ -1,0 +1,100 @@
+Every change since 12.0.6, newest first.
+
+Version 12.4.12
+- Fixed: Iterations changed the topic text. Writing an <Alias=...> line out once per name also squeezed every double space into one, so a line like "Delighted.  My name is <Alias=Player>." got files named for "Delighted. My name is Alex.", which DBVO never plays. Now only the alias is replaced and everything else stays exactly as written.
+- Iterations saved before this version get their double spaces back when the app starts (a backup is made first), and Phase 2 keeps each line's takes, flags and other work on the corrected line. Export again with Overwrite to write the files under the right names.
+- NPC Revoice: the Speakers tab's Left column and its total show about how many ElevenLabs credits each speaker still needs (characters on hover), worked out like the confirmation before generating. Voices on other engines, or a model whose rate isn't known yet, still show characters.
+- Voiced Books: each narrator's and voice type's progress, and the section totals, show credits left the same way.
+- Player Grunts: the page head shows your ElevenLabs credits left, with the same button as Phase 2.
+
+Version 12.4.11
+- Phase 2: Delete now names what it deletes: the patch, its voice pack and how many takes it has.
+- A deleted patch is no longer erased at once. It goes to Deleted patches on the DBVO Patches page with all its takes and their audio, kept for 30 days. Restore there puts it back as it was; Erase for good and Empty all remove them sooner.
+
+Version 12.4.10
+- Lost audio from your ElevenLabs history: a take now also matches a history item that names the model differently, when the voice and words are the same (the same model is still preferred). History items that keep their words in a dialogue list are read too.
+- Each check writes what it read to cache\history-check.txt in the library folder, and the message names that file when nothing matches.
+
+Version 12.4.9
+- Fixed: Lost audio from your ElevenLabs history found nothing, even when the takes were in your history. ElevenLabs sends a filtered history search in parts, and the first part can be empty; the app stopped there. It now reads on until ElevenLabs says there is nothing more.
+- When nothing matches, the message now says how many history items were read, so an empty answer from ElevenLabs can be told apart from items that didn't match.
+
+Version 12.4.8
+- New: Phase 2 > Import > Lost audio from your ElevenLabs history. Takes whose audio file is missing (for example after a deleted patch is brought back from a backup) get their audio back from your ElevenLabs speech history, without using credits. It first says how many it found, then downloads them and makes each take's WAV and .lip again, with its Soften peaks and noise-reduced pauses.
+
+Version 12.4.7
+- Phase 2: Export now opens an Export window with six cards instead of a drop-down list. The cards on the left write one thing on its own (spreadsheet, WAV + LIP only, .fuz to another folder); the cards on the right also write the DBVO Fix plugins and topic file, shown by a blue Fix tile like the Fix chip in Phase 1.
+- Phase 2: the Export button is green with a download icon and sits at the far right; Generate options sits to its left and has a ↻ icon.
+- NPC Revoice and Voiced Books: Generate options has the same ↻ icon.
+
+Version 12.4.6
+- Player Grunts: the text-to-speech window has Save all N tries, which puts every try in the list on the event as a line of its own (events that take any number of lines). Throw away the ones you don't want first. A shout part or a line being redone still takes one try.
+
+Version 12.4.5
+- The DBVO Patches list now shows each patch's credits left (≈ N credits left), worked out like everywhere else: the characters actually sent (leading tags sent as context don't count) times what your recent takes with that voice pack's model were charged. Before, it showed characters with the tags included, and its hover said ElevenLabs bills about one credit per character, which was several times too high. A model you haven't generated with yet still shows characters.
+
+Version 12.4.4
+- Credit predictions now use what your own takes with that model were actually charged, about 0.24 per character on v4 Turbo and 0.48 on v4 on a plan like yours. ElevenLabs' listed rate (0.5 for v4 Turbo) was about twice what plans like yours are charged, so predictions came out double. The listed rate is only used before your first takes with a model. This covers the credits popup, Generate options, the confirmation before generating and the Variants page.
+- Fixed: after changing the model, Generate options kept the old model's credit numbers until the credits popup was opened. They now update straight away.
+
+Version 12.4.3
+- Fixed: the credit predictions before generating were far too high. The credits popup ("still needs ≈") and the Generate options counts treated every character, leading [tags] included, as one credit. They now work it out like the confirmation before generating: the characters actually sent (leading tags sent as context don't count) times the model's credit rate, about 0.24 per character on v4 turbo and 0.48 on v4. When ElevenLabs doesn't report a model's rate, the rate your recent takes with that model were billed at is used. The same goes for the credits popup in NPC Revoice and Voiced Books.
+
+Version 12.4.2
+- Phase 1: player-name lines (<Alias=Player>) can now get iterations, so you can make a player-name patch in the app. Tick the lines (all of them at once if you like), choose Iterations and paste your list of player names, one per line or with commas. Each line is written out once per name and voiced in Phase 2; the line with the alias itself stays unvoiced. The names are remembered for the mod.
+
+Version 12.4.1
+- Fixed: while a bulk generation ran, a flag (or an approval, exclusion or spoken text edit) waited behind every take still to be saved, sometimes for minutes, and showed nothing until its turn came. It could be lost if the app closed first. These edits now apply at once and are saved with the generation's next save, about a second later. This covers Phase 2, NPC Revoice and flags on books in Voiced Books.
+- Phase 2: the toolbar's ? now sits next to the Engine label, so it no longer takes a row of its own.
+
+Version 12.4.0
+- Phase 2: the filter that counted only lines whose take says the current spoken text is now called Up to date. The bar under the grid still counts every line with a take as generated.
+- "Missing" is now "Not generated" (Not converted with the Voice Changer) in Phase 2, NPC Revoice and Voiced Books.
+- A line whose last attempt failed now counts only as Failed, not also as Edited since take. Generate options has a new Failed choice that retries them (Phase 2 and NPC Revoice), and the Failed filter counts every line it lists.
+- Generate options → Edited says how many of its lines are approved, since a new take removes the approval.
+- Edit take → Save over on the take in use removes its approval: the audio you approved has changed.
+- Approved counts leave out omitted and excluded lines.
+- New filter In-game line changed, with an OK as is button in the line panel, for lines whose in-game text changed while your spoken text was kept.
+- Fixed: the Review bar's approved count only updated when you pressed A, and the bar under the grid and the Generate options counts didn't update after the tag buttons.
+- Fixed: takes copied from another patch show as Edited since take when they were made from other text.
+- NPC Revoice: the Generated filter and count leave out excluded lines, and finished speakers show how many lines are edited since their take.
+- Voiced Books: the book editor has separate buttons for parts with no take and for edited parts, and the Ready and Edited since take lists match their counts.
+- Player Grunts: one rule for "has audio" everywhere (every line an event needs; skipped events don't count), and the project list says lines for DDF projects.
+
+Version 12.3.2
+- Fixed: after the Studio library was moved to another folder, a reference set added before the move could no longer be found, and Phase 2 quietly stopped omitting its lines. Those lines showed as missing (or got takes) although players already have them. The Studio now finds reference sets and Phase 1 mod files in the library's current folder. Open an affected patch once and its lines are omitted again.
+
+Version 12.3.1
+- OStim voices: a much longer "When it plays" list for your own groups, sorted under headings. Excitement and the scene (about to climax, already climaxed, three or more in the scene, on a bed, in water); what is happening (giving or receiving vaginal, anal, oral, handjob, kissing and more); the partner (the player or not, man or woman, has a penis, vampire, Khajiit or Argonian, the player as spouse); the voiced actor (vampire, beast race, the player or not, the player's follower, married to the player, a housecarl); place and time (indoors, outdoors, inn, the player's home, a home, city or town, temple, dungeon or fort, out in the wild, night, day, rain, snow). Each one says in plain words what it checks and on whom.
+- Move up and Move down for your own groups. OStim tries them top to bottom, and Check warns when a broad group sits above a narrower one and would hide it.
+- Switching a group from sounds to dialogue keeps a sounds-only condition and warns you, instead of quietly changing it.
+
+Version 12.3.0
+- New in the Player Grunts Tool: OStim voices. Each voice becomes its own small ESL mod for OStim Standalone, with its own voice type, sounds (moans at four excitement steps, muffled moans, climax, spank and wash reactions), dialogue (talk at four excitement steps, comments after climax, after the scene), the OStim voice set file, WAVs and .fuz files with lip sync. Use it when picked in OStim's menu, for your player automatically, or for NPCs by voice type, NPC ID or race (optionally given the voice through SkyPatcher).
+- OStim voices keep their record IDs and .fuz names between exports, so an updated voice keeps its files; Renumber tidies them on request. Removed lines and groups can be restored. A line whose text changed after it got audio is marked.
+- Import an existing OStim voice set as a starting point: only that voice's own files and lines come along, with a note on what could not be carried over and that the audio belongs to its author.
+- Effects and Soften peaks on an imported take now go on a copy inside the project; files in other mods are never changed (all kinds of pack).
+- PPA groups you remove can be restored.
+
+Version 12.2.0
+- Player Grunts Tool, DDF and PPA: bulk tagging. Pick the whole project, one dialogue pack, a topic or group, what is on screen, or topics picked with Ctrl+click and Shift+click, then add a [tag] at the start (or merged into the leading tag), add one at the end, remove a tag, find and replace, or go back to the subtitle. A preview shows before and after; each bulk change is one undo step.
+- DDF lines have their own spoken text (the Says box), starting as the subtitle without {partnerName}. When a line in your copy gets new words, the spoken text follows, or the line is marked as saying older words.
+- Bulk generation at the same levels: one take for every line without audio (or redo them), with stability, speed, seed and Leading tags as context (from Global Settings). Generate shows the takes, characters billed and credits first and confirms before anything is sent. Cancel lets requests already sent finish and keeps their takes; the job stops after 3 failures in a row; the result lists failed lines and offers Retry the failed ones.
+- While a bulk job runs, changes that would throw away paid takes (voice sex, packs, copies, removing lines or groups) are refused, and every take is checked again just before it is sent.
+- PPA groups get text-to-speech prompts and a number of takes to make.
+- The DDF folder notice can be closed.
+
+Version 12.1.1
+- DDF: a Female or Male voice hides the lines only the other sex says (from each line's speaker and sex conditions, and for player voices the playerSex condition), so they are not voiced, counted or exported. Both shows every line; NPCs by voice type show every line.
+
+Version 12.1.0
+- New in the Player Grunts Tool: packs for Dynamic Dialogue Framework (DDF) and Penetration Physics (PPA), next to PC Head Tracking and Smart Player Voice System. They are separate kinds of pack; nothing converts between them and the other two.
+- DDF: pick the dialogue packs to voice (from your MO2 mods folder or added by hand) and voice every line for your player, for NPC voice types, or for single NPCs (each gets its own voice type through a small plugin and a SkyPatcher file). Player packs are written the way DDF expects: one voice file per dialogue pack with your voice name, female, male or both. NPC voices can be loose or one BSA with an empty plugin.
+- DDF: make your own copy of a dialogue pack to change lines and subtitles, add or remove lines and question/answer pairs. Lines you don't change keep the installed NPC voices. Switch the original pack off in MO2 while you use the copy; Check stops the export while it is still on.
+- DDF: import an existing DDF voice pack, picking the voice when a folder holds several.
+- PPA: ready-made groups (calm and hard moans, breathing, gagging, talk, reactions and orgasm), each with PPA's own settings (sites, contexts, speed, triggers, priority) that you can change, and groups of your own. Packs for your player, or NPCs by voice type, NPC ID or race. Export writes the PPA settings file and WAV files in the format PPA plays (mono, 44.1 kHz, silence trimmed). Import an existing PPA pack.
+- PPA is a beta mod and its page lists SkyrimNet as incompatible; the Studio says so. Nothing for DDF or PPA has been tested in game yet.
+
+Version 12.0.7
+- Patches made before 9.0.0 still send leading [tags] in the text, where ElevenLabs bills them as characters. When the Studio starts it lists any such ElevenLabs patches and offers Turn on for all or Keep as they are. It asks once per patch, and never about a patch you switched off yourself.
+- Phase 2: the Take column is now Takes, and Take creation, the title over the line buttons, sorts the lines by when their take was made, oldest or newest first.

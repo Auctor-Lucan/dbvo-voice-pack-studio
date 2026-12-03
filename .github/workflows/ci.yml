@@ -12,6 +12,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Page scripts load as modules
+        # One broken page script blanks the whole app (12.0.2). Each wwwroot .js must parse as an ES module.
+        run: |
+          set -e
+          for f in src/DbvoStudio.App/wwwroot/*.js; do cp "$f" "$RUNNER_TEMP/check.mjs"; node --check "$RUNNER_TEMP/check.mjs" || { echo "::error file=$f::does not parse as a module"; exit 1; }; done
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x

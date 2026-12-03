@@ -1,0 +1,3 @@
+Version 12.4.1
+- Fixed: while a bulk generation ran, a flag (or an approval, exclusion or spoken text edit) waited behind every take still to be saved, sometimes for minutes, and showed nothing until its turn came. It could be lost if the app closed first. These edits now apply at once and are saved with the generation's next save, about a second later. This covers Phase 2, NPC Revoice and flags on books in Voiced Books.
+- Phase 2: the toolbar's ? now sits next to the Engine label, so it no longer takes a row of its own.

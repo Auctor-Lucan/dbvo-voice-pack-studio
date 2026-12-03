@@ -1,0 +1,3 @@
+Version 12.4.11
+- Phase 2: Delete now names what it deletes: the patch, its voice pack and how many takes it has.
+- A deleted patch is no longer erased at once. It goes to Deleted patches on the DBVO Patches page with all its takes and their audio, kept for 30 days. Restore there puts it back as it was; Erase for good and Empty all remove them sooner.

@@ -1,0 +1,3 @@
+Version 12.4.9
+- Fixed: Lost audio from your ElevenLabs history found nothing, even when the takes were in your history. ElevenLabs sends a filtered history search in parts, and the first part can be empty; the app stopped there. It now reads on until ElevenLabs says there is nothing more.
+- When nothing matches, the message now says how many history items were read, so an empty answer from ElevenLabs can be told apart from items that didn't match.

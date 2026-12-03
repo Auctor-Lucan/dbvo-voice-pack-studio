@@ -1,5 +1,5 @@
 // Phase 2: DBVO Patches (voice pack x mods) and Voice Changer patches — generation grid, takes, export.
-import { flashRow, TOOL_TIPS, popover, rpc, on, h, clear, toast, fail, modal, confirmBox, prompt, store, VGrid, debounce, diffAdded, aiReady, autotagSummary, switchEl, segmented, popupMenu, columnsMenu, tip, icon, ringIcon, mergeInto, askFixOverwrite, needInfo, helpButton, generateButton, outputFormats, withBusy, pathText, pathRows, pathList, searchLamp, dragSource, dragTarget, closeAllModals, namingLabel, afterPointer, spinTracker, mediaPath } from './lib.js';
+import { flashRow, TOOL_TIPS, popover, rpc, on, h, clear, toast, fail, modal, confirmBox, prompt, store, VGrid, debounce, diffAdded, aiReady, autotagSummary, switchEl, segmented, popupMenu, columnsMenu, tip, icon, ringIcon, mergeInto, askFixOverwrite, needInfo, helpButton, generateButton, outputFormats, withBusy, pathText, pathRows, pathList, searchLamp, dragSource, dragTarget, closeAllModals, closeDialogOf, namingLabel, afterPointer, spinTracker, mediaPath } from './lib.js';
 import { app, go, refreshState } from './app.js';
 import { bulkTagDialog as sharedBulkTagDialog, insertTagAtCaret, findReplaceDialog } from './tagtools.js';
 import { recordTake } from './recorder.js';
@@ -42,11 +42,13 @@ export function voiceChip(name, color) {
 // ------------------------------------------------------------------ list (DBVO Patches, or Voice Changer patches)
 
 // ---- ElevenLabs credits (cached for a minute across pages)
-/** The ElevenLabs credits button (ring + popover). needs(): characters the current page still needs, label: what needs them. */
+/** The ElevenLabs credits button (ring + popover). needs(): what the current page still needs, as a number or a promise of
+ *  { credits, characters, measured, note } (credits null: the rate isn't known), label: what needs them. needs null: the
+ *  popover shows the credits left only. */
 export function creditsButton(needs, label = 'This patch') {
   const ring = h('span.row', ringIcon(1, { size: 15 }));
   const btn = h('button.btn.sm.credits-btn', { title: 'ElevenLabs credits left this period (hover for details)' }, ring, h('b', '…'), h('span.faint', 'credits'));
-  let data = null, err = null, pop = null, hideT = 0;
+  let data = null, err = null, pop = null, hideT = 0, need = null;
   const fill = (c) => {
     data = c;
     const left = Math.max(0, c.characterLimit - c.characterCount);
@@ -59,12 +61,20 @@ export function creditsButton(needs, label = 'This patch') {
     const c = data;
     const left = Math.max(0, c.characterLimit - c.characterCount);
     const pct = c.characterLimit ? Math.round((100 * left) / c.characterLimit) : 0;
-    const pend = needs();
+    const needLine = () => {
+      if (!needs) return null;
+      if (need == null) return h('div.faint', 'Working out what this still needs…');
+      if (need.error) return h('div.faint', 'Could not work out what this still needs.');
+      if (typeof need === 'number') return h('div', `${label} still needs ≈ ${need.toLocaleString()}`, h('div.faint', need > left ? 'More than you have left this period' : 'Fits in what you have left'));
+      const why = [`${need.characters.toLocaleString()} characters sent`, need.measured ? 'at the rate your recent takes were charged' : 'at ElevenLabs\' listed rate', need.note].filter(Boolean).join(' · ');
+      if (need.credits == null) return h('div', `${label} still needs ${need.characters.toLocaleString()} characters`, h('div.faint', [why, 'the model\'s credit rate couldn\'t be read'].join(' · ')));
+      return h('div', `${label} still needs ≈ ${need.credits.toLocaleString()} credits`, h('div.faint', why), h('div.faint', need.credits > left ? 'More than you have left this period' : 'Fits in what you have left'));
+    };
     return [
       h('div.row', ringIcon(c.characterLimit ? left / c.characterLimit : 0, { size: 34 }), h('div', h('div', h('b', left.toLocaleString()), ` credits left (${pct}%)`),
         h('div.faint', `${c.characterCount.toLocaleString()} of ${c.characterLimit.toLocaleString()} used · ${c.tier}`))),
       c.nextReset ? h('div.faint', 'Resets ' + new Date(c.nextReset * 1000).toLocaleString()) : null,
-      h('div', `${label} still needs ≈ ${pend.toLocaleString()}`, h('div.faint', pend > left ? 'More than you have left this period' : 'Fits in what you have left')),
+      needLine(),
       h('div.row', h('div.spacer'), h('button.btn.sm.ghost', { title: 'Ask ElevenLabs again for the credits left', onclick: async () => { creditsCache = null; try { fill(await loadCredits(true)); err = null; } catch (e) { err = e; } if (pop) clear(pop).append(...body()); } }, '⟳ Refresh')),
     ];
   };
@@ -73,6 +83,8 @@ export function creditsButton(needs, label = 'This patch') {
     clearTimeout(hideT);
     if (pop) return;
     const r = btn.getBoundingClientRect();
+    need = null;
+    if (needs) Promise.resolve().then(() => needs()).then((v) => { need = v; }, () => { need = { error: true }; }).then(() => { if (pop) clear(pop).append(...body()); });
     pop = h('div.credits-pop', { style: { top: `${r.bottom + 6}px`, right: `${Math.max(8, window.innerWidth - r.right)}px` } }, ...body());
     pop.addEventListener('mouseenter', () => clearTimeout(hideT));
     pop.addEventListener('mouseleave', close);
@@ -91,6 +103,7 @@ export async function patchesView(kind = 'tts') {
   const vcPage = kind === 'vc';
   // The Phase 2 page lists every patch (Voice Changer ones carry a badge); the Voice Changer page only those.
   const patches = s.patches.filter((p) => !vcPage || p.kind === 'vc');
+  const bin = await rpc('patch.binList').catch(() => []);
   const view = h('div.view');
   view.append(h('div.view-head',
     h('h1', vcPage ? 'Voice Changer' : 'DBVO Patches'),
@@ -106,6 +119,7 @@ export async function patchesView(kind = 'tts') {
       return b;
     })(),
     vcPage ? null : h('button.btn', { onclick: addCategory, title: 'Add a category header (also used for mods and FOMOD pages)' }, '+ Category'),
+    bin.length ? h('button.btn', { title: 'Patches you deleted in the last 30 days, with their audio: restore them or erase them for good', onclick: () => binWindow(bin, vcPage) }, `Deleted patches (${bin.length})`) : null,
     h('button.btn.primary', { onclick: () => newPatch(kind), title: vcPage ? 'Revoice another voice pack\'s files with speech-to-speech' : 'A voice pack × one or more Phase 1 mods' }, vcPage ? '+ New Voice Changer patch' : '+ New DBVO Patch')));
   const body = h('div.view-body');
   view.append(body);
@@ -140,7 +154,13 @@ export async function patchesView(kind = 'tts') {
           h('div.bar' + (n && p.generated >= n ? '.ok' : ''), h('div.bar-fill', { style: { width: pct(p) + '%' } }))),
         h('span.mono', { title: 'Lines with a take / lines to voice' }, `${p.generated} / ${n}`),
         vc ? h('span.left', { title: 'Voice Changer: ElevenLabs bills speech-to-speech by audio length.' + (p.noSource ? ` ${p.noSource} line(s) have no source file; they can be generated with text-to-speech (see the patch).` : '') }, h('b', String(p.secondsLeft || 0)), ' to convert', p.noSource ? ` · ${p.noSource} no source` : '')
-          : h('span.left', { title: 'Characters of spoken text still to generate; ElevenLabs bills about one credit per character' }, h('b', (p.charsLeft || 0).toLocaleString()), ' chars left')));
+          : (() => {
+            // Credits left: the characters ElevenLabs is sent times what that voice pack's model was charged lately.
+            const rate = (app.state.creditRates || {})[p.voicePackId];
+            if (rate == null || p.sentLeft == null) return h('span.left', { title: 'Characters of spoken text still to generate (leading tags included). The credits they cost show here once your takes with this model tell the app its rate.' }, h('b', (p.charsLeft || 0).toLocaleString()), ' chars left');
+            return h('span.left', { title: `${(p.sentLeft || 0).toLocaleString()} characters sent to ElevenLabs (leading tags sent as context don't count; ${(p.charsLeft || 0).toLocaleString()} with them) × ${Math.round(rate * 1000) / 1000} credit per character, what your recent takes with this model were charged` },
+              h('b', '≈ ' + Math.ceil((p.sentLeft || 0) * rate).toLocaleString()), ' credits left');
+          })()));
     {
       dragSource(el, { data: () => p, label: () => p.name });
     }
@@ -218,6 +238,52 @@ export async function patchesView(kind = 'tts') {
   return view;
 }
 
+/** Deleted patches: each one with Restore and Erase for good, and Empty all. */
+async function binWindow(list, vcPage) {
+  const size = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
+  const day = (d) => new Date(d).toLocaleDateString();
+  const body = h('div');
+  let changed = false;
+  const render = () => {
+    clear(body);
+    if (!list.length) { body.append(h('div.faint', 'Nothing here. Deleted patches are kept for 30 days, then erased.')); return; }
+    body.append(h('p.faint', 'A deleted patch waits here with all its takes and their audio. Restore puts it back in the patch list as it was. Each is kept until the date shown, then erased for good the next time this page opens.'));
+    for (const e of list) {
+      const restore = h('button.btn.sm.primary', { title: 'Put this patch back in the patch list, with its takes and audio' }, 'Restore');
+      const erase = h('button.btn.sm.danger', { title: 'Erase this patch and its audio now. It can\'t be brought back.' }, 'Erase for good');
+      restore.addEventListener('click', async () => {
+        try {
+          await rpc('patch.binRestore', { key: e.key });
+          toast(`"${e.name}" is back in the patch list.`);
+          closeDialogOf(restore, true);
+          go(vcPage ? 'vc' : 'patches');
+        } catch (err) { fail(err); }
+      });
+      erase.addEventListener('click', async () => {
+        if (!(await confirmBox(`Erase "${e.name}" for good?`, `Its ${e.takes.toLocaleString()} take(s) and their audio (${size(e.bytes)}) are erased now. This can't be undone.`, 'Erase for good', true))) return;
+        try { const r = await rpc('patch.binErase', { key: e.key }); list = r.bin; changed = true; render(); } catch (err) { fail(err); }
+      });
+      body.append(h('div.row', { style: { gap: '10px', padding: '8px 0', borderTop: '1px solid var(--border)' } },
+        h('div.grow',
+          h('div', h('b', e.name), e.voicePack ? h('span.faint', ' · ' + e.voicePack) : null),
+          h('div.faint', `${e.takes.toLocaleString()} take(s) · ${size(e.bytes)} · deleted ${day(e.deletedUtc)} · kept until ${day(e.eraseUtc)}`)),
+        restore, erase));
+    }
+  };
+  render();
+  const v = await modal('Deleted patches', [body], [
+    { label: 'Empty all…', danger: true, value: 'empty' },
+    { label: 'Close', primary: true, value: true },
+  ], { wide: true });
+  if (v === 'empty' && list.length) {
+    const n = list.length, takes = list.reduce((a, e) => a + e.takes, 0), bytes = list.reduce((a, e) => a + e.bytes, 0);
+    if (await confirmBox('Erase every deleted patch for good?', `${n} patch(es), ${takes.toLocaleString()} take(s) and their audio (${size(bytes)}) are erased now. This can't be undone.`, 'Erase all', true)) {
+      try { await rpc('patch.binErase', { key: '' }); changed = true; toast('Deleted patches emptied.'); } catch (err) { fail(err); }
+    }
+  }
+  if (changed) go(vcPage ? 'vc' : 'patches');
+}
+
 async function addCategory() {
   const r = await prompt('New category', [{ name: 'n', label: 'Name', placeholder: 'e.g. Armor & Clothing' }]);
   if (!r || !r.n.trim()) return;
@@ -292,10 +358,13 @@ export async function patchView(id) {
   const engine = () => (vc ? 'sts' : voice.engine || 'elevenlabs');
   // With the Voice Changer on, a line needs a source file, unless text-to-speech for such lines is turned on.
   const canGen = (l) => !vc || l.hasSource || !!patch.ttsForMissing;
+  const statusWord = (st) => (st === 'Pending' && vc ? 'Not converted' : STATUS_TEXT[st] || st);
 
   const view = h('div.view.work');
   const head = h('div.view-head');
   const tb = h('div.toolbar');
+  // Credits per character for this patch's model (ElevenLabs' rate, or what recent takes were billed); null: unknown.
+  let creditRate = null;
   const tagbar = h('div.tagbar');
   const banners = h('div');
   const filters = h('div.filters');
@@ -312,7 +381,7 @@ export async function patchView(id) {
   reindex();
 
   const statusDot = (l) => h('span.dot.' + (l.omitted ? 'Omitted' : l.stale && l.status === 'Generated' ? 'Stale' : l.status),
-    { title: l.omitted ? `Omitted — already in ${l.omittedBy}` : (STATUS_TEXT[l.status] || l.status) + (l.lastError ? ': ' + l.lastError : '') });
+    { title: l.omitted ? `Omitted — already in ${l.omittedBy}` : statusWord(l.status) + (l.lastError ? ': ' + l.lastError : '') });
 
   const selTake = (l) => l.takes.find((t) => t.id === l.selectedTakeId);
   const qaText = (q) => q ? [q.score != null ? `Words match ${(q.score * 100).toFixed(0)}%` : null, q.heard ? `Heard: "${q.heard}"` : null,
@@ -339,7 +408,7 @@ export async function patchView(id) {
     columns: [
       { id: 'sel', title: '', width: 32, resizable: false, render: (l) => grid.checkbox(l) },
       { id: 'excl', title: '', width: 30, resizable: false, render: (l) => h('button.act-btn.excl-btn' + (l.excluded ? '.on.bad' : ''), { title: l.excluded ? 'Excluded - click to clear (won\'t generate/export)' : 'Exclude this line (won\'t generate/export, not counted as missing)', onclick: (e) => { e.stopPropagation(); upd(l, l.excluded ? 'include' : 'exclude'); } }, icon('ban', { size: 14 })) },
-      { id: 'orig', title: 'Original mod line', width: 240, render: (l) => h('span.dim', { title: l.originalLine }, l.textChanged ? h('span.mark.warn', { title: 'The in-game text changed (a mod update or a Phase 1 edit), and your spoken text was kept as you wrote it. Check it: edit it, or restore the in-game line with the arrow.' }, 'changed ') : null, l.originalLine) },
+      { id: 'orig', title: 'Original mod line', width: 240, render: (l) => h('span.dim', { title: l.originalLine }, l.textChanged ? h('span.mark.warn', { title: 'The in-game text changed (a mod update or a Phase 1 edit), and your spoken text was kept as you wrote it. Check it: edit it, restore the in-game line with the arrow, or press OK as is in the line panel.' }, 'changed ') : null, l.originalLine) },
       { id: 'file', title: 'Filename', flex: 1, width: 240, render: (l) => h('span.faint.mono', { title: `In-game line: ${l.finalLine}\nFile: ${l.stem}.wav / .lip / .fuz` }, l.editedInPhase1 ? h('span.mark.info', { title: 'Edited in Phase 1' }, 'P1 ') : null, l.stem + '.wav') },
       vc ? { id: 'src', title: 'Source', width: 80, render: (l) => l.hasSource ? h('span.row', h('button.icon-btn', { title: 'Play the source: ' + l.sourceWav, onclick: () => playSource(l) }, '▶'), h('span.badge.b-valid', { title: l.sourceWav }, l.sourceWav.toLowerCase().endsWith('.fuz') ? '.fuz' : '✓')) : h('span.badge.b-broken', { title: `No ${l.stem}.wav or .fuz (Legacy or DBVO 2.0 name) in the source folders. New lines from a mod update have no source until the source pack has them.` }, patch.ttsForMissing ? 'TTS' : 'missing') } : null,
       { id: 'spoken', title: vc ? 'Text for the LIP (and TTS without a source)' : 'Spoken text (tags anywhere)', flex: 1.3, width: 320, render: (l) => spokenCell(l) },
@@ -459,6 +528,42 @@ export async function patchView(id) {
       patch = r.patch; reindex(); grid.setRows(visible()); renderInspector();
       toast(`${r.removed} take(s) deleted.`);
     } catch (e) { fail(e); }
+  }
+
+  // Takes whose audio file is gone (a deleted patch brought back from a backup): the audio comes back from your
+  // ElevenLabs history. The check only reads; the job downloads and makes each take's WAV and .lip again.
+  async function historyRestore() {
+    let r;
+    toast('Reading your ElevenLabs history…');
+    try { r = await rpc('patch.historyCheck', { id }); } catch (e) { fail(e); return; }
+    if (!r.missing) { toast('Every ElevenLabs take in this patch has its audio file.'); return; }
+    if (!r.found) {
+      toast(r.listed
+        ? `${r.missing.toLocaleString()} take(s) have no audio file. ${r.listed.toLocaleString()} item(s) of your ElevenLabs history from the days they were made were read, and none matched their voice and words.${r.details ? ` What was read is listed in ${r.details}` : ''}`
+        : `${r.missing.toLocaleString()} take(s) have no audio file. ElevenLabs sent no history for their voice on the days they were made.${r.details ? ` Details: ${r.details}` : ''}`, true);
+      return;
+    }
+    const left = r.missing - r.found;
+    if (!(await confirmBox('Get the audio back from ElevenLabs history?',
+      `${r.missing.toLocaleString()} take(s) have no audio file. Your ElevenLabs history has ${r.found.toLocaleString()} of them${left ? ` (${left.toLocaleString()} not found: they stay without audio)` : ''}. `
+      + 'Each is downloaded (no credits) and made into the take\'s WAV and .lip again, with its Soften peaks and noise-reduced pauses. '
+      + 'Making the .lip files takes most of the time.', 'Get them back'))) return;
+    try { await rpc('patch.historyRestore', { id }); } catch (e) { fail(e); }
+  }
+
+  // Delete names what goes: the patch, its voice pack and its takes. It goes to Deleted patches (DBVO Patches page) with
+  // its audio for 30 days, where Restore brings it back.
+  async function deletePatch() {
+    const takes = patch.lines.reduce((a, l) => a + l.takes.length, 0);
+    const box = await modal(`Delete "${patch.name}"?`, [
+      h('div.kv', h('div', 'Patch'), h('b', patch.name), h('div', 'Voice pack'), h('div', voiceChip(voice.name, voice.color)),
+        h('div', 'Takes'), h('div', `${takes.toLocaleString()} take(s) on ${patch.lines.length.toLocaleString()} line(s)`)),
+      h('p', 'It goes to ', h('b', 'Deleted patches'), ' on the DBVO Patches page with all its takes and their audio. ',
+        h('b', 'Restore'), ' there brings it back as it was. After 30 days, or when you empty it there, it is gone for good.'),
+      h('p.faint', 'Stays as it is: the Phase 1 mods, the voice pack, and every WAV + LIP, .fuz and DBVO Fix file already exported to your folders.'),
+    ], [{ label: 'Cancel', value: false }, { label: 'Delete', danger: true, value: true }]);
+    if (!box) return;
+    try { await rpc('patch.delete', { id }); go(vc ? 'vc' : 'patches'); toast(`"${patch.name}" moved to Deleted patches.`); } catch (e) { fail(e); }
   }
 
   async function purgeOmitted() {
@@ -682,10 +787,17 @@ export async function patchView(id) {
           numIn(e, 'concurrency', 'Concurrent', { min: 1, width: '58px', title: 'How many lines are requested at once. Match your ElevenLabs plan\'s concurrency limit; the app slows down automatically on "too many requests".' })], e));
     }
     if (locked) tb.append(h('span.badge.b-toolong', { title: 'Unlock in Global Settings → Voice packs' }, '🔒 locked'));
-    tb.append(helpButton('the-toolbar'));
+    // The ? sits in the first group's label (ENGINE ?), so it never needs a place of its own at the end of the row.
+    const firstLabel = tb.querySelector('.tgroup > label');
+    if (firstLabel) firstLabel.append(helpButton('the-toolbar')); else tb.append(helpButton('the-toolbar'));
     // The credits sit in the page head, so the toolbar stays on one line.
     clear(creditsSlot);
-    if (eng === 'elevenlabs' || eng === 'sts') creditsSlot.append(creditsEl || (creditsEl = creditsButton(() => patch.lines.filter(pendingLine).reduce((a, l) => a + l.spoken.length, 0))));
+    if (eng === 'elevenlabs' || eng === 'sts') {
+      // The model shown is sent along: right after a model change the voice pack may not be saved yet.
+      const ask = () => rpc('credits.needs', { kind: 'patch', id, model: (voice.eleven || {}).modelId || '' }).then((r) => { if (r.rate !== creditRate) { creditRate = r.rate; renderActions(); } return r; });
+      creditsSlot.append(creditsEl || (creditsEl = creditsButton(ask)));
+      if (eng === 'elevenlabs') ask().catch(() => {});
+    } else creditRate = null;
   }
 
   // Folders ▾ in the page head: the settings dialog and every folder of this patch, with its path.
@@ -727,6 +839,7 @@ export async function patchView(id) {
       grid.setRows(visible());
       renderInspector();
       renderCounts();
+      renderActions();
       toast(`${r.changed} line(s) changed.`);
     } catch (e) { fail(e); }
   }
@@ -804,10 +917,10 @@ export async function patchView(id) {
   }
 
   // ---- filters
-  // Like the backend: "missing" = no take at all (a line with one or more takes is never missing);
-  // "edited" = has takes, but the spoken text changed since the take in use (or the last attempt failed).
+  // Like the backend: "not generated" = no take at all (a line with one or more takes always counts as generated);
+  // "edited" = has takes, but the spoken text changed since the take in use. A line whose last attempt failed is only Failed.
   const pendingLine = (l) => !l.omitted && !l.excluded && !l.takes.length && canGen(l);
-  const isEdited = (l) => l.takes.length > 0 && (l.stale || l.status === 'Stale' || l.status === 'Failed');
+  const isEdited = (l) => l.takes.length > 0 && l.status !== 'Failed' && (l.stale || l.status === 'Stale');
   const editedLine = (l) => !l.omitted && !l.excluded && isEdited(l) && canGen(l);
   function counts() {
     const L = patch.lines;
@@ -816,7 +929,7 @@ export async function patchView(id) {
       pending: L.filter(pendingLine).length,
       generated: L.filter((l) => l.takes.length && !l.omitted && !l.excluded).length,
       current: L.filter((l) => l.takes.length && !isEdited(l) && !l.omitted && !l.excluded).length,
-      failed: L.filter((l) => l.status === 'Failed' && !l.omitted && !l.excluded).length,
+      failed: L.filter((l) => l.status === 'Failed').length,
       stale: L.filter((l) => isEdited(l) && !l.omitted && !l.excluded).length,
       omitted: L.filter((l) => l.omitted).length,
       nonomitted: L.filter((l) => !l.omitted).length,
@@ -829,7 +942,8 @@ export async function patchView(id) {
       suggestions: L.filter((l) => l.tagSuggestion).length,
       nosource: L.filter((l) => vc && !l.hasSource).length,
       qa: L.filter(qaFlagged).length,
-      approved: L.filter((l) => l.approved).length,
+      approved: L.filter((l) => l.approved && !l.omitted && !l.excluded).length,
+      changed: L.filter((l) => l.textChanged).length,
       unapproved: L.filter((l) => l.takes.length && !l.approved && !l.omitted && !l.excluded).length,
     };
   }
@@ -851,7 +965,8 @@ export async function patchView(id) {
         case 'suggestions': if (!l.tagSuggestion) return false; break;
         case 'nosource': if (l.hasSource) return false; break;
         case 'qa': if (!qaFlagged(l)) return false; break;
-        case 'approved': if (!l.approved) return false; break;
+        case 'approved': if (!(l.approved && !l.omitted && !l.excluded)) return false; break;
+        case 'changed': if (!l.textChanged) return false; break;
         case 'unapproved': if (!(l.takes.length && !l.approved && !l.omitted && !l.excluded)) return false; break;
       }
       return !q || l.finalLine.toLowerCase().includes(q) || l.spoken.toLowerCase().includes(q) || l.originalLine.toLowerCase().includes(q);
@@ -867,18 +982,19 @@ export async function patchView(id) {
     // Only filters that match at least one line (the open one always stays).
     const opt = (key, label, title) => (key === 'all' || filter === key || c[key] ? chip(key, label, title) : null);
     clear(filters).append(opt('all', 'All', 'Every line of this patch'),
-      c.omitted || filter === 'nonomitted' ? chip('nonomitted', 'All non-omitted', 'Every line except those a ticked reference topic file already has') : null, opt('pending', 'Missing', 'Lines without any take yet'), opt('current', vc ? 'Converted' : 'Generated', 'Lines with a take that matches their spoken text'),
-      opt('stale', 'Edited since take', 'Lines with a take whose spoken text changed since (tags added, words edited), or whose last attempt failed'),
-      opt('failed', 'Failed', 'The last attempt made no usable take (engine error, credits, offline local engine, LIP or WAV step). The error is shown at the top of the line\'s panel; Generate options ▾ → Missing (no take yet) or Edited (has a take) retries these.'),
+      c.omitted || filter === 'nonomitted' ? chip('nonomitted', 'All non-omitted', 'Every line except those a ticked reference topic file already has') : null, opt('pending', vc ? 'Not converted' : 'Not generated', 'Lines without any take yet'), opt('current', 'Up to date', 'Lines with a take that matches their spoken text'),
+      opt('stale', 'Edited since take', 'Lines with a take whose spoken text changed since (tags added, words edited)'),
+      opt('failed', 'Failed', 'The last attempt made no usable take (engine error, credits, offline local engine, LIP or WAV step). The error is shown at the top of the line\'s panel; Generate options ▾ → Failed retries these.'),
       opt('marked', 'Flagged', 'Flagged to revisit'), opt('excluded', 'Excluded', 'Won\'t generate or export'),
       opt('omitted', 'Omitted', 'Left out because a ticked reference topic file (e.g. the base game pack) already has the line'),
       vc ? opt('nosource', 'No source file', 'No file of the other voice pack was found for these lines') : null, opt('p1', 'Edited in Phase 1', 'The in-game line was edited in Phase 1'),
       opt('imported', 'Imported .fuz', 'Lines whose take in use is an imported .fuz (Import ▾ → An earlier voice pack), kept as it is'),
       opt('suggestions', 'AI suggestions', 'AI tag suggestions waiting for Accept or Undo'),
       opt('qa', 'QA flagged', 'Check takes flagged the take in use: the words differ from the line, it is too quiet, or it clips'),
-      opt('approved', 'Approved', 'Approved in Review'), review || filter === 'unapproved' ? opt('unapproved', 'Not approved', 'Lines with a take that are not approved yet') : null,
+      opt('approved', 'Approved', 'Approved in Review (omitted and excluded lines not counted)'), opt('changed', 'In-game line changed', 'The in-game line changed (a mod update or a Phase 1 edit) and your spoken text was kept as you wrote it. Check each one, then press OK as is, edit it, or restore the in-game line'), review || filter === 'unapproved' ? opt('unapproved', 'Not approved', 'Lines with a take that are not approved yet') : null,
       h('div.spacer'), searchLamp(q), columnsMenu(grid),
       h('button.btn.sm', { title: 'Show or hide the editing panel', onclick: () => { showInsp = !showInsp; store.set('insp2', showInsp); split.classList.toggle('no-insp', !showInsp); renderCounts(); } }, showInsp ? 'Hide panel ▸' : '◂ Show panel'));
+    if (review) renderReviewBar(); // same numbers as the chips, also after an approval is removed
   }
 
   // ---- inspector
@@ -903,11 +1019,13 @@ export async function patchView(id) {
     spoken.addEventListener('focus', () => { editing = { lineId: l.lineId, el: spoken }; });
     trackCaret(spoken, l);
     insp.append(
-      h('div.row', statusDot(l), h('span.dim', l.omitted ? 'Omitted — already in ' + l.omittedBy : STATUS_TEXT[l.status] || l.status), h('div.spacer'),
+      h('div.row', statusDot(l), h('span.dim', l.omitted ? 'Omitted — already in ' + l.omittedBy : statusWord(l.status)), h('div.spacer'),
         h('button.act-btn' + (l.excluded ? '.on.bad' : ''), { title: l.excluded ? 'Excluded - click to clear' : 'Exclude from generate and export', onclick: () => upd(l, l.excluded ? 'include' : 'exclude') }, icon('ban')),
         h('button.act-btn' + (l.marked ? '.on.warn' : ''), { title: l.marked ? 'Flagged to revisit - click to clear' : 'Flag to revisit', onclick: () => upd(l, 'mark', !l.marked) }, icon('flag')),
         h('button.act-btn' + (l.approved ? '.on' : ''), { title: !l.takes.length ? 'No take to approve yet' : l.approved ? 'Approved - click to clear' : 'Approve: heard and accepted (A in Review)', disabled: !l.takes.length, onclick: () => upd(l, 'approve', !l.approved) }, icon('check'))),
       l.lastError ? h('div.banner.bad', { style: { margin: 0 } }, l.lastError) : null,
+      l.textChanged ? h('div.banner.warn', { style: { margin: 0 } }, h('span', 'In-game line changed (a mod update or a Phase 1 edit), and your spoken text was kept as you wrote it. Check it, then: '),
+        h('button.btn.sm', { title: 'The spoken text is fine as it is: clear the changed mark', onclick: () => upd(l, 'okAsIs') }, 'OK as is')) : null,
       l.originalLine === l.finalLine
         ? h('div', h('div.field-label', 'Line (same in game)'), h('div.box', l.finalLine))
         : [h('div', h('div.field-label', 'Original line (from the mod)'), h('div.box', l.originalLine)), h('div', h('div.field-label', 'In-game line (edited in Phase 1)'), h('div.box', l.finalLine))],
@@ -948,15 +1066,8 @@ export async function patchView(id) {
     const c = counts();
     actions.removeAttribute('title'); // job starts wait in the queue while another task runs
     const verb = vc ? 'Convert' : 'Generate';
-    const exp = h('button.btn', { title: busy ? 'Write WAV + LIP files and build .fuz files (waits in the queue while the running task finishes)' : 'Write WAV + LIP files and build .fuz files' }, 'Export ▾');
-    exp.addEventListener('click', () => popupMenu(exp, [
-      { label: 'WAV + LIP, DBVO Fix plugins and topic file', sub: 'WAV + LIP to the WAV + LIP folder; the DBVO Fix plugins and topic file to their folders (replacing the ones there)', onclick: () => exportWavLip(false) },
-      { label: 'WAV + LIP only', sub: 'Leaves the DBVO Fix plugins and topic file in those folders as they are: for when you will fix lines in Phase 1 first, even with Overwrite on for those files', onclick: () => exportWavLip(true) },
-      { label: 'Build .fuz into the final folder', sub: 'Also writes the DBVO Fix plugins and topic file', onclick: () => buildFuz(false) },
-      { label: 'Build .fuz to another folder…', sub: 'Only the .fuz files', onclick: () => buildFuz(true) },
-      { label: 'Only DBVO Fix plugins + topic file', sub: 'No audio: just the plugin with the edited lines and the topic file', onclick: writeFix },
-      { label: 'Spoken text to a spreadsheet (CSV)…', sub: 'Edit it in Excel or any editor, then Import ▾ it back', onclick: exportCsv },
-    ].filter(Boolean)));
+    const exp = h('button.btn.accent.export-btn', { title: busy ? 'Write WAV + LIP files, build .fuz files, the DBVO Fix plugins or a spreadsheet (WAV + LIP and .fuz wait in the queue while the running task finishes)' : 'Write WAV + LIP files, build .fuz files, the DBVO Fix plugins or a spreadsheet', onclick: () => exportWindow(busy) },
+      icon('export', { size: 15 }), ' Export');
     const takesBtn = h('button.btn', { disabled: busy, title: 'Delete takes you no longer need' }, 'Takes ▾');
     takesBtn.addEventListener('click', () => popupMenu(takesBtn, [
       { label: `Keep only the used take · ticked lines (${sel.length})`, sub: 'Deletes the other takes and their files (kept ★ takes and Creative variants not played yet stay)', onclick: () => sel.length ? purge(sel) : toast('Tick the box of one or more rows first.', true) },
@@ -968,32 +1079,40 @@ export async function patchView(id) {
       { label: 'An earlier voice pack…', sub: 'DBVO 1 (Legacy names) or DBVO 2.0 folder: fills lines without takes, .fuz kept as it is', onclick: legacyImport },
       { label: '.fuz files in this patch\'s final folder', sub: 'Lines without WAV + LIP here get their .fuz unpacked as takes', onclick: async () => { try { await rpc('patch.importFuz', { id }); } catch (e) { fail(e); } } },
       { label: 'Takes from another patch…', sub: 'Its takes for the same lines are added; yours are never replaced', onclick: mergeTakes },
+      { label: 'Lost audio from your ElevenLabs history…', sub: 'Takes whose audio file is missing get it back from your ElevenLabs history (no credits)', onclick: historyRestore },
       { label: 'Spoken text from another patch…', sub: 'Your edited spoken texts and [tags] from another voice pack\'s patch of the same lines', onclick: importSpoken },
       { label: 'Spoken text from a spreadsheet (CSV)…', sub: 'Shows every change first; you pick which to apply', onclick: importCsv },
     ]));
     const checkBtn = h('button.btn', { title: `Check takes${sel.length ? ` of the ${sel.length} ticked line(s)` : ' of every line'}: Whisper compares what is said with the line, plus loudness and clipping. Flags only, deletes nothing.`, onclick: () => qaRun(sel.length ? sel : null) }, 'Check takes');
     const reviewBtn = h('button.btn' + (review ? '.review-on' : ''), { title: review ? 'End Review (Esc)' : 'Listen through the lines with the keyboard: Space plays, A approves and moves on, R makes a new take, F flags', onclick: () => setReview(!review) }, review ? '■ End review' : '▶ Review');
     const chars = (ls) => ls.reduce((a, l) => a + (l.spoken || '').length, 0);
+    // What ElevenLabs bills: leading [tags] sent as context aren't counted (not on v3), times the model's rate.
+    const ctxOn = !!patch.tagsAsContext && !vc && !/v3/i.test((voice.eleven || {}).modelId || '');
+    const sent = (l) => { const s = l.spoken || ''; if (!ctxOn) return s.length; const m = /^\s*((?:\[[^\]]*\]\s*)+)/.exec(s); return m && s.length > m[0].length ? s.length - m[0].length : s.length; };
+    const credits = (ls) => (creditRate == null || engine() !== 'elevenlabs' ? null : Math.ceil(ls.reduce((a, l) => a + sent(l), 0) * creditRate));
     const pend = patch.lines.filter(pendingLine);
     const edited = patch.lines.filter(editedLine);
+    const editedApproved = edited.filter((l) => l.approved).length;
+    const failedL = patch.lines.filter((l) => l.status === 'Failed' && !l.omitted && !l.excluded && canGen(l));
     const tickedL = sel.map((x) => index.get(x)).filter((l) => l && !l.omitted && canGen(l));
     const flagged = patch.lines.filter((l) => l.marked && !l.omitted && !l.excluded && canGen(l));
     const qaL = patch.lines.filter((l) => qaFlagged(l) && !l.omitted && !l.excluded && canGen(l));
     const unapp = patch.lines.filter((l) => l.takes.length && !l.approved && !l.omitted && !l.excluded && canGen(l));
     const all = patch.lines.filter((l) => !l.omitted && !l.excluded && canGen(l));
     const genBtn = generateButton({
-      running: app.job && app.job.kind === 'generate', label: vc ? 'Convert options' : 'Generate options',
+      running: app.job && app.job.kind === 'generate', icon: 'regen', label: vc ? 'Convert options' : 'Generate options',
       items: () => [
-        { key: 'missing', label: 'Missing', count: pend.length, chars: chars(pend), desc: 'Lines without any take yet. A line with a take is never missing.' },
-        { key: 'edited', label: 'Edited', count: edited.length, chars: chars(edited), desc: 'A new take for each line whose spoken text changed since its take (tags added, words edited), or whose last attempt failed.' },
-        { key: 'ticked', label: 'Ticked', count: tickedL.length, chars: chars(tickedL), desc: 'A new take for each ticked line.' },
-        { key: 'flagged', label: 'Flagged', count: flagged.length, chars: chars(flagged), desc: 'A new take for each line you flagged to revisit.' },
-        { key: 'qa', label: 'Check found problems', count: qaL.length, chars: chars(qaL), desc: 'A new take for each line Check takes flagged (the words differ, too quiet, or clipping).' },
-        { key: 'unapproved', label: 'Not approved yet', count: unapp.length, chars: chars(unapp), desc: 'A new take for each line that has a take you haven\'t approved in Review.' },
-        { key: 'all', label: 'All lines', count: all.length, chars: chars(all), warn: true, desc: 'A new take for every line that is not omitted or excluded. Uses the most credits; earlier takes stay.' },
+        { key: 'missing', credits: credits(pend), label: vc ? 'Not converted' : 'Not generated', count: pend.length, chars: chars(pend), desc: 'Lines without any take yet. A line with a take is never in this list.' },
+        { key: 'edited', credits: credits(edited), label: 'Edited', count: edited.length, chars: chars(edited), desc: 'A new take for each line whose spoken text changed since its take (tags added, words edited).' + (editedApproved ? ` ${editedApproved} of these are approved: a new take removes the approval.` : '') },
+        { key: 'failed', credits: credits(failedL), label: 'Failed', count: failedL.length, chars: chars(failedL), desc: 'A new take for each line whose last attempt failed (engine error, credits, offline local engine, LIP or WAV step).' },
+        { key: 'ticked', credits: credits(tickedL), label: 'Ticked', count: tickedL.length, chars: chars(tickedL), desc: 'A new take for each ticked line.' },
+        { key: 'flagged', credits: credits(flagged), label: 'Flagged', count: flagged.length, chars: chars(flagged), desc: 'A new take for each line you flagged to revisit.' },
+        { key: 'qa', credits: credits(qaL), label: 'Check found problems', count: qaL.length, chars: chars(qaL), desc: 'A new take for each line Check takes flagged (the words differ, too quiet, or clipping).' },
+        { key: 'unapproved', credits: credits(unapp), label: 'Not approved yet', count: unapp.length, chars: chars(unapp), desc: 'A new take for each line that has a take you haven\'t approved in Review.' },
+        { key: 'all', credits: credits(all), label: 'All lines', count: all.length, chars: chars(all), warn: true, desc: 'A new take for every line that is not omitted or excluded. Uses the most credits; earlier takes stay.' },
       ],
       onPick: (k) => k === 'missing' ? generate('missing') : k === 'edited' ? generate('edited') : k === 'all' ? generate('all') : k === 'flagged' ? generate('marked')
-        : generate('selected', (k === 'ticked' ? tickedL : k === 'qa' ? qaL : unapp).map((l) => l.lineId)),
+        : generate('selected', (k === 'ticked' ? tickedL : k === 'qa' ? qaL : k === 'failed' ? failedL : unapp).map((l) => l.lineId)),
     });
     clear(actions).append(
       helpButton('generating'),
@@ -1005,8 +1124,27 @@ export async function patchView(id) {
       checkBtn,
       imp,
       takesBtn,
-      exp,
-      genBtn);
+      genBtn,
+      exp);
+  }
+
+  // The Export window: what to write, as cards. Left: a part on its own; right: with the DBVO Fix plugins and topic file.
+  function exportWindow(busy) {
+    const COL = { book: '#e3b341', wave: '#58a6ff', box: '#3fb950', fix: 'var(--link)' };
+    let close = null;
+    const card = (tiles, title, desc, run) => h('button.exp-card', { onclick: () => { close(null); run(); } },
+      h('div.exp-tiles', tiles.map((n) => h('span.exp-tile' + (n === 'fix' ? '.fix' : ''), { style: { '--c': COL[n] } }, n === 'fix' ? 'Fix' : icon(n, { size: 18 })))),
+      h('b', title), h('small', desc));
+    modal('Export', [
+      busy ? h('div.faint', 'A task is running: WAV + LIP and .fuz exports wait in the queue until it finishes.') : null,
+      h('div.exp-grid',
+        card(['book'], 'Spoken text to a spreadsheet (CSV)…', 'Line ID, file name, original line and spoken text for every line. Edit it in Excel or any editor, then Import ▾ it back.', exportCsv),
+        card(['book', 'fix'], 'Only DBVO Fix plugins + topic file', 'No audio: just the plugin with the edited lines and the topic file.', writeFix),
+        card(['wave'], 'WAV + LIP only', 'To the WAV + LIP folder. Leaves the DBVO Fix plugins and topic file as they are: for when you will fix lines in Phase 1 first, even with Overwrite on for those files.', () => exportWavLip(true)),
+        card(['wave', 'book', 'fix'], 'WAV + LIP, DBVO Fix plugins and topic file', 'WAV + LIP to the WAV + LIP folder; the DBVO Fix plugins and topic file to their folders (replacing the ones there).', () => exportWavLip(false)),
+        card(['box'], 'Build .fuz to another folder…', 'Only the .fuz files, to a folder you pick.', () => buildFuz(true)),
+        card(['box', 'book', 'fix'], 'Build .fuz into the final folder', 'Also writes the DBVO Fix plugins and topic file.', () => buildFuz(false))),
+    ], [{ label: 'Cancel', value: null }], { help: 'exporting', cls: 'exp-modal', onOpen: (c) => { close = c; } });
   }
 
   // AI Auto Tag suggestions waiting: accept or undo all of them at once (or see them first).
@@ -1270,7 +1408,7 @@ export async function patchView(id) {
       // credits: the characters actually sent (pronunciation rules applied) × the model's credit rate from ElevenLabs
       const fmtRate = (r) => (Math.round(r * 1000) / 1000).toString();
       const creditsText = () => (est.credits != null
-        ? `${est.credits.toLocaleString()}${est.creditRate !== 1 ? ` (${est.rateModel}: ${fmtRate(est.creditRate)} credit per character)` : ''}`
+        ? `${est.credits.toLocaleString()}${est.creditRate !== 1 ? ` (${est.rateModel}: ${fmtRate(est.creditRate)} credit per character${est.rateMeasured ? ', as your recent takes were charged' : ', ElevenLabs\' listed rate'})` : ''}`
         : `≈ ${(est.sentCharacters ?? est.characters).toLocaleString()} (the model's rate couldn't be read; 1 per character assumed)`);
       if (est.kind === 'vc') {
         rows = [['Converted (speech-to-speech)', est.srcCount],
@@ -1436,7 +1574,7 @@ export async function patchView(id) {
       h('span.badge.b-skip', { title: voice.naming === 'Legacy' ? 'File names: Legacy (DBVO 1.0.1), from the line text. Set per voice pack.' : voice.naming === 'Dbrev' ? 'Pack format: DBReV (Dragonborn ReVoiced). Files are named by plugin and FormID: Sound\\DBReV\\<pack ID>\\<plugin>\\dbrev_line_<FormID>.fuz. Set per voice pack.' : 'File names: DBVO 2.0 hashes. Set per voice pack.' }, voice.naming === 'Legacy' ? 'Legacy names' : voice.naming === 'Dbrev' ? 'DBReV pack (BETA TESTING)' : 'DBVO 2.0 names'),
       foldersMenu(),
       h('button.btn.sm.ghost', { title: 'Re-read Phase 1 now (also happens every time you open this patch)', onclick: sync }, '⟳ Refresh'),
-      h('button.btn.sm.ghost.danger', { title: 'Delete this patch and its takes', onclick: async () => { if (await confirmBox('Delete patch?', 'Deletes the patch and every take it made (their WAV and LIP files in the Library). Stays: the Phase 1 mods, the voice pack, and every WAV + LIP, .fuz and DBVO Fix file already exported to your folders; a new patch with the same WAV + LIP folder picks those WAV + LIP files up again as takes. A backup of the project files is made first (backups hold no audio).', 'Delete', true)) { try { await rpc('patch.delete', { id }); go('patches'); } catch (e) { fail(e); } } } }, 'Delete'));
+      h('button.btn.sm.ghost.danger', { title: 'Delete this patch and its takes (they wait in Deleted patches for 30 days)', onclick: deletePatch }, 'Delete'));
   }
 
   async function sync() {
