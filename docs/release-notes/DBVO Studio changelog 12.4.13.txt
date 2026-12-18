@@ -1,0 +1,14 @@
+Version 12.4.13
+
+Phase 1
+- Approve and Voice now work on flagged lines (BROKEN LINE, TOO LONG WILL CTD). The line goes to Phase 2 as the mod wrote it, or as you reworded it, and the flag is gone. Before, Approve saved an empty line as "not voiced", so it never reached Phase 2. If that happened to you, press Approve on it again.
+- Silent also clears the flag. The line panel has a Keep silent button for this.
+- Decided lines show Approved or Silent instead of BROKEN LINE. A line over 150 characters that you keep says TOO LONG with your choice.
+- The app warns you before it voices a line with an <Alias=...> or <Global=...> in the spoken part, or one over 150 characters.
+- Use suggestions no longer empties a line that has no suggestion.
+- Mark reviewed is gone, and clicking a line no longer counts as reviewing it. It only hid the reminders while the line was still left out. Lines you already marked stay marked.
+- "Edited by you" no longer counts lines you put back to the original text.
+
+Lists
+- Phase 1, 2 and 3 and the project lists of the tools open where you left them, also with the "Mods" and "DBVO Patches" buttons and the phase buttons at the top.
+- The two lists in Phase 2 stay inside the window when mods have long names.

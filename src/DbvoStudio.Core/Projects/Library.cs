@@ -207,7 +207,48 @@ public sealed class Library
                 zip.CreateEntryFromFile(f, Path.GetRelativePath(Root, f), CompressionLevel.Fastest);
             }
         }
-        var old = Directory.EnumerateFiles(dir, "*.zip").Where(f => IsRoutine(f) == routine).OrderByDescending(f => Path.GetFileName(f), StringComparer.Ordinal).Skip(Math.Max(1, keep));
+        // One-project backups (BackupFiles) are rotated on their own and never push these out.
+        var old = Directory.EnumerateFiles(dir, "*.zip").Where(f => !IsPatchOnly(f) && IsRoutine(f) == routine).OrderByDescending(f => Path.GetFileName(f), StringComparer.Ordinal).Skip(Math.Max(1, keep));
+        foreach (var o in old) { try { File.Delete(o); } catch { } }
+        return path;
+    }
+
+    // Backups of one project's own files: "-only-" (12.4.17 wrote "-patchonly-"); rotated on their own.
+    private const string OnlyMark = "-only-";
+    private static bool IsPatchOnly(string f) { var n = Path.GetFileName(f); return n.Contains(OnlyMark, StringComparison.Ordinal) || n.Contains("-patchonly-", StringComparison.Ordinal); }
+
+    /// <summary>
+    /// Zip one patch's own file (patch.json) into backups\, for jobs that change only that patch (generating takes):
+    /// seconds, where a whole-library backup takes minutes on a big library.
+    /// </summary>
+    /// <summary>Every .json file of one project folder (a mod, patch, FOMOD, book, grunts or revoice project), for BackupFiles.</summary>
+    public IEnumerable<string> JsonFilesIn(string folder) =>
+        Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*.json", SearchOption.AllDirectories) : Enumerable.Empty<string>();
+
+    public string? BackupPatch(string patchId, string reason, int keep = 30) =>
+        BackupFiles(new[] { Path.Combine(PatchFolder(patchId), "patch.json") }, reason, keep);
+
+    /// <summary>
+    /// Zip only the given library files (a project's own .json files) into backups\, for jobs that change nothing else
+    /// (generating takes in Phase 2, NPC Revoice, Voiced Books or Variants). Files that don't exist are left out; nothing
+    /// to back up gives null. Rotated on their own (the newest <paramref name="keep"/> stay), so they never push out the
+    /// whole-library backups.
+    /// </summary>
+    public string? BackupFiles(IEnumerable<string> files, string reason, int keep = 30)
+    {
+        var list = files.Where(File.Exists).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (list.Count == 0) return null;
+        string safe = string.Concat(reason.Select(c => char.IsLetterOrDigit(c) ? c : '-')).Trim('-');
+        if (safe.Length > 40) safe = safe[..40];
+        var dir = Path.Combine(Root, "backups");
+        Directory.CreateDirectory(dir);
+        var stamp = $"{DateTime.Now:yyyyMMdd-HHmmss}{OnlyMark}{safe}";
+        var path = Path.Combine(dir, stamp + ".zip");
+        for (int i = 2; File.Exists(path); i++) path = Path.Combine(dir, $"{stamp}-{i}.zip");
+        using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            foreach (var f in list) zip.CreateEntryFromFile(f, Path.GetRelativePath(Root, f), CompressionLevel.Fastest);
+        // Newest first by write time: several made within one second get "-2", "-3" names that sort before the first.
+        var old = Directory.EnumerateFiles(dir, "*.zip").Where(IsPatchOnly).OrderByDescending(File.GetLastWriteTimeUtc).ThenByDescending(f => Path.GetFileName(f), StringComparer.Ordinal).Skip(Math.Max(1, keep));
         foreach (var o in old) { try { File.Delete(o); } catch { } }
         return path;
     }

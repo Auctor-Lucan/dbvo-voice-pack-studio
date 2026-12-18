@@ -354,7 +354,7 @@ public sealed partial class Backend
                 return await Locked(() =>
                 {
                     if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Press Cancel there first.");
-                    _lib.Backup("before-delete-fomod", _settings.BackupsToKeep);
+                    _lib.BackupFiles(_lib.JsonFilesIn(_lib.FomodFolder(S(p, "id"))), "before-delete-fomod", _settings.BackupsToKeep);
                     Directory.Delete(_lib.FomodFolder(S(p, "id")), true);
                     return State();
                 });
@@ -381,7 +381,7 @@ public sealed partial class Backend
                     if (!string.IsNullOrWhiteSpace(existingId))
                     {
                         var old = LoadFomod(existingId);
-                        _lib.Backup("before-fomod-reimport", _settings.BackupsToKeep);
+                        _lib.BackupFiles(_lib.JsonFilesIn(_lib.FomodFolder(old.Id)), "before-fomod-reimport", _settings.BackupsToKeep);
                         proj.Id = old.Id;
                         proj.VoicePackId = old.VoicePackId;
                         proj.ReleaseFolder = old.ReleaseFolder;
@@ -742,7 +742,7 @@ public sealed partial class Backend
                 progress.Report(new GenerationProgress(0, 0, 0, null, "Reading your ElevenLabs history"));
                 using var client = HistoryClient();
                 var m = await svc.MatchHistoryAsync(patch, voice, client, ct);
-                _lib.Backup("before-history-restore", _settings.BackupsToKeep, routine: true);
+                _lib.BackupPatch(patch.Id, "before-history-restore-" + patch.Name, _settings.BackupsToKeep);
                 var (ok, failed) = await svc.RestoreFromHistoryAsync(patch, voice, client, Tools(), m, progress, ct, _gate);
                 int notFound = m.Missing - m.Found.Count;
                 Emit("jobDone", new { kind = "import", patchId = id, ok = failed == 0, message = $"{ok} take(s) have their audio back from ElevenLabs history."
@@ -782,8 +782,8 @@ public sealed partial class Backend
                 var errors = svc.Validate(proj).Where(i => i.Level == "error").ToList();
                 if (errors.Count > 0) throw new InvalidOperationException("Fix these first: " + string.Join(" · ", errors.Take(5).Select(e => $"{e.Where}: {e.Message}")));
                 ct.ThrowIfCancellationRequested();
-                Step("Backing up the library");
-                _lib.Backup("before-fomod-build", _settings.BackupsToKeep, routine: true);
+                Step("Backing up the FOMOD project");
+                _lib.BackupFiles(_lib.JsonFilesIn(_lib.FomodFolder(proj.Id)), "before-fomod-build-" + proj.Name, _settings.BackupsToKeep);
                 var res = await svc.BuildAsync(proj, voice?.Naming ?? NamingMode.Legacy, package, progress, ct);
                 foreach (var o in orphans) res.Warnings.Add($"\"{o}\" is no longer linked to a DBVO Patch (deleted, or its mod was removed): built as it was.");
                 await _gate.WaitAsync();

@@ -45,6 +45,8 @@ public sealed class AppSettings
     public bool LeadingTagsAsContext { get; set; } = true;
     /// <summary>Patches you chose to keep sending leading tags in the text when the app asked: it doesn't ask about them again.</summary>
     public List<string> ContextKeptOff { get; set; } = new();
+    /// <summary>The start-up repair of iteration spacing (12.4.12) has run once on this library with nothing left to do.</summary>
+    public bool IterationSpacesChecked { get; set; }
     /// <summary>The Overwrite switches a new DBVO Patch starts with: the ones you last set on a patch (Folders &amp; options).</summary>
     public bool NewPatchOverwriteWavLip { get; set; }
     public bool NewPatchOverwriteFuz { get; set; }
@@ -355,9 +357,13 @@ public sealed class Phase1Line
     public bool IsResolved => WasFlagged && Final != null && Final != Original
                               && (ScriptRules.IsVoiceReady(Final) || (IsStageDirection && StageDecided));
 
+    /// <summary>The user decided on a flagged line without rewording it: voiced as written, or silent.</summary>
+    [JsonIgnore]
+    public bool IsDecided => VoiceApproved == false || (VoiceApproved == true && Final != null);
+
     /// <summary>Still needs the user's decision.</summary>
     [JsonIgnore]
-    public bool IsFlagged => (WasFlagged && !IsResolved && !Variants.Any(v => !string.IsNullOrWhiteSpace(v))) || NeedsVoiceDecision;
+    public bool IsFlagged => (WasFlagged && !IsResolved && !IsDecided && !Variants.Any(v => !string.IsNullOrWhiteSpace(v))) || NeedsVoiceDecision;
 
     private bool Active => Status != Phase1Status.Removed && !Excluded && !(HiddenByPrompts && !IncludeAnyway);
 
@@ -420,7 +426,11 @@ public sealed class ModPlugin
     /// <summary>1 = the texts were read from the strings the game shows (since 8.1.3).</summary>
     public int StringsRule { get; set; }
 
-    [JsonIgnore] public string FixFileName => FixPluginWriter.FixFileName(FileName, FixPrefix);
+    /// <summary>The DBVO Fix plugin's file name the user chose (an earlier release's name, or the app's own). Null = not chosen: the app's name.</summary>
+    public string? FixName { get; set; }
+
+    [JsonIgnore] public string StudioFixFileName => FixPluginWriter.FixFileName(FileName, FixPrefix);
+    [JsonIgnore] public string FixFileName => string.IsNullOrWhiteSpace(FixName) ? StudioFixFileName : FixName;
     [JsonIgnore] public bool NeedsFixPlugin => !IsTopicFile && Lines.Any(l => l.NeedsOverride);
 }
 

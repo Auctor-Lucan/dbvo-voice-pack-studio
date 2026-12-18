@@ -23,11 +23,18 @@ public sealed partial class Backend
     private sealed class ListRows
     {
         public int Version { get; set; } = 1;
-        /// <summary>What every row also depends on: the app version, the library folder and the player-name setting.</summary>
+        /// <summary>What every row also depends on: the row format, the library folder and the player-name setting.</summary>
         public string Context { get; set; } = "";
         public Dictionary<string, ListRow> Mods { get; set; } = new();
         public Dictionary<string, ListRow> Patches { get; set; } = new();
     }
+
+    /// <summary>
+    /// The shape and content of a list row. Raise it in any release that changes ModSummary, PatchSummary, ListRow or
+    /// what they count (such as which lines are flagged): the saved rows are then rebuilt once. Until 12.4.18 the app
+    /// version stood here, so every update re-read every patch and mod file (over a GB) at the next start.
+    /// </summary>
+    private const string RowsFormat = "rows-1";
 
     private readonly object _rowsLock = new();
     private ListRows? _rows;
@@ -50,7 +57,9 @@ public sealed partial class Backend
                 try { _rows = File.Exists(RowsPath) ? JsonSerializer.Deserialize<ListRows>(File.ReadAllText(RowsPath), JsonOptions) : null; } catch { }
                 if (_rows == null || _rows.Version != 1) _rows = new ListRows();
             }
-            var ctx = $"{typeof(Backend).Assembly.GetName().Version}|{_lib.Root}|{DbvoStudio.Core.Projects.Phase1Line.PlayerNamesVoicedByDefault}";
+            var ctx = $"{RowsFormat}|{_lib.Root}|{DbvoStudio.Core.Projects.Phase1Line.PlayerNamesVoicedByDefault}";
+            // Rows saved by 12.4.18 have the rows-1 shape: kept, so this update doesn't start slowly once more.
+            if (_rows.Context.StartsWith("12.4.18.0|", StringComparison.Ordinal) && _rows.Context[_rows.Context.IndexOf('|')..] == ctx[ctx.IndexOf('|')..]) _rows.Context = ctx;
             if (_rows.Context != ctx)
             {
                 _rows = new ListRows { Context = ctx };

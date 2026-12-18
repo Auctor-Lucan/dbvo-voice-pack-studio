@@ -1,0 +1,4 @@
+Version 12.4.20
+
+Phase 1
+- Importing a plugin or topic file into a mod no longer waits for a backup of the whole library. Before each import the app zipped every project file in the library, which took about a minute, and over two minutes on a big library. An import only changes the mod you import into, so now only that mod's file is backed up, in a second or so. Other backups, such as before a delete, still cover the whole library.

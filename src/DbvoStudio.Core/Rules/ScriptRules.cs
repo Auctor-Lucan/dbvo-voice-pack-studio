@@ -45,12 +45,15 @@ public static class ScriptRules
         return s.Substring(start, len);
     }
 
-    /// <summary>Delphi Trim: removes characters &lt;= ' ' from both ends.</summary>
+    /// <summary>A space as far as a line's ends go: the script's characters &lt;= ' ', and the non-breaking space some mods end a line with.</summary>
+    private static bool IsSpace(char c) => c <= ' ' || c == (char)0xA0;
+
+    /// <summary>Delphi Trim: removes characters &lt;= ' ' from both ends (and non-breaking spaces, which the script misses).</summary>
     public static string Trim(string s)
     {
         int i = 0, j = s.Length;
-        while (i < j && s[i] <= ' ') i++;
-        while (j > i && s[j - 1] <= ' ') j--;
+        while (i < j && IsSpace(s[i])) i++;
+        while (j > i && IsSpace(s[j - 1])) j--;
         return s.Substring(i, j - i);
     }
 
@@ -179,8 +182,8 @@ public static class ScriptRules
         var why = new List<string>();
         if (text.Length == 0) return why;
         string t = Trim(text);
-        if (text.Length > 0 && text[0] <= ' ') why.Add("Starts with a space: DBVO can't match the line to its file. (Removed automatically when you save.)");
-        if (text.Length > 0 && text[^1] <= ' ') why.Add("Ends with a space: DBVO can't match the line to its file. (Removed automatically when you save.)");
+        if (text.Length > 0 && IsSpace(text[0])) why.Add("Starts with a space: DBVO can't match the line to its file. (Removed automatically when you save.)");
+        if (text.Length > 0 && IsSpace(text[^1])) why.Add("Ends with a space: DBVO can't match the line to its file. (Removed automatically when you save.)");
         if (t.Length > MaxLength) why.Add($"{t.Length} characters: lines over {MaxLength} crash DBVO (TOO LONG WILL CTD).");
         if (t.Contains(';')) why.Add("Contains a semicolon (;): DBVO can't find the file. Use a comma or a period instead.");
         if (t.StartsWith("...", StringComparison.Ordinal)) why.Add("Starts with \"...\": DBVO can't pick the right file. Remove the leading dots.");

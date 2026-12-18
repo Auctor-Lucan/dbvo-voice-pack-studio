@@ -11,7 +11,7 @@ import { booksListView, bookProjectView } from './books.js';
 import { gruntsListView, gruntProjectView } from './grunts.js';
 import { homeView, noteRecent } from './home.js';
 import { helpView, PAGE_HELP } from './help.js';
-import { initNav, beforeNavigate } from './nav.js';
+import { noteList, restoreList, pageShown, initNav, beforeNavigate } from './nav.js';
 
 export const app = {
   state: null,
@@ -81,6 +81,7 @@ const SECTION = { home: 'home', help: 'help', mods: 'mods', mod: 'mods', patches
 
 let renderTicket = 0;
 export async function render() {
+  noteList();
   const section = SECTION[app.route.view] || 'mods';
   document.querySelectorAll('[data-section]').forEach((b) => b.classList.toggle('active', b.dataset.section === section));
   document.getElementById('brand').classList.toggle('active', section === 'home');
@@ -93,7 +94,7 @@ export async function render() {
   // "Loading…" only shows when a page takes noticeably long.
   const ticket = ++renderTicket;
   app.paletteExtra = null; // the next page sets its own Ctrl+K entries
-  const slow = setTimeout(() => { if (ticket === renderTicket) clear(main).append(h('div.empty.view', 'Loading…')); }, 400);
+  const slow = setTimeout(() => { if (ticket === renderTicket) { pageShown(''); clear(main).append(h('div.empty.view', 'Loading…')); } }, 400);
   try {
     if (!app.state) await refreshState();
     let view;
@@ -121,10 +122,13 @@ export async function render() {
     clearTimeout(slow);
     if (ticket !== renderTicket) return; // a newer click already moved on
     clear(main).append(view);
+    pageShown(app.route.view);
+    restoreList(app.route.view);
   } catch (e) {
     clearTimeout(slow);
     if (ticket !== renderTicket) return;
     console.error(e);
+    pageShown('');
     clear(main).append(h('div.empty', h('h2', 'Something went wrong'), h('div', e.message || String(e)),
       h('div', { style: { marginTop: '12px' } }, h('button.btn', { title: 'Go to the landing page', onclick: () => go('home') }, 'Back to the landing page'))));
     if (app.route.view !== 'home') store.set('route', { view: 'home' });
@@ -162,7 +166,7 @@ toolsBtn.addEventListener('click', () => popupMenu(toolsBtn, [
 
 // ---- background jobs (generation, .fuz, FOMOD, WAV to LIP)
 const jobEl = document.getElementById('job');
-const LABEL = { fuz: 'Building .fuz', fomod: 'Building FOMOD', wavlip: 'WAV to LIP', generate: 'Generating', import: 'Importing', qa: 'Checking takes', 'revoice-qa': 'Checking takes', 'grunts-export': 'Exporting voice pack', 'grunts-measure': 'Measuring loudness', 'grunts-whisper': 'Whisper subtitles', 'grunts-bulk': 'Generating takes', variants: 'Making variants', variantsPack: 'Building the Variants Pack' };
+const LABEL = { fuz: 'Building .fuz', fomod: 'Building FOMOD', wavlip: 'WAV to LIP', generate: 'Generating', import: 'Importing', qa: 'Checking takes', 'revoice-qa': 'Checking takes', 'grunts-export': 'Exporting voice pack', 'grunts-measure': 'Measuring loudness', 'grunts-whisper': 'Whisper subtitles', 'grunts-bulk': 'Generating takes', variants: 'Making variants', variantsPack: 'Building the Variants Pack', 'rv-wavlip': 'Exporting WAV + LIP' };
 // Progress reports can arrive a moment after the job has finished (they travel separately); one of those must not
 // bring back the job bar and keep buttons disabled.
 let lastDone = null;

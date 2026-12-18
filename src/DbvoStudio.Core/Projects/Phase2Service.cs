@@ -240,6 +240,9 @@ public sealed partial class Phase2Service
             if (oldSpoken == oldDefault) from.Spoken = line.Spoken;
             else if (oldSpoken.Contains(oldFinal, StringComparison.Ordinal)) from.Spoken = oldSpoken.Replace(oldFinal, line.FinalLine, StringComparison.Ordinal);
             else if (oldDefault.Length > 0 && oldSpoken.Contains(oldDefault, StringComparison.Ordinal)) from.Spoken = oldSpoken.Replace(oldDefault, SpokenText.DefaultFor(line.FinalLine), StringComparison.Ordinal);
+            // Tags in front and the line's own words with ?/! read as a full stop (the tag rule): the tags go on the new words the
+            // same way, [Curious]/[Forceful] following the new line's ?/!.
+            else if (FormulaTags(oldSpoken, oldDefault) is { } tags && WithTagFormula(tags, SpokenText.DefaultFor(line.FinalLine)) is { } re) from.Spoken = re;
             else { from.Spoken = oldSpoken; keptAsWritten = true; }
             from.SpokenEdited = from.Spoken != SpokenText.DefaultFor(from.FinalLine);
             if (keptAsWritten && !SoundsSame(oldFinal, line.FinalLine)) from.TextChanged = true;
@@ -269,6 +272,35 @@ public sealed partial class Phase2Service
             n++;
         }
         return n;
+    }
+
+    /// <summary>
+    /// The tags in front of a spoken text made by the tag rule: tags, then the in-game words with each ?/! read as a full stop.
+    /// The [Curious]/[Forceful] the rule added for the old line's ?/! are left out (the new line gets its own). Null when the
+    /// spoken text is anything else (words you changed yourself).
+    /// </summary>
+    public static List<string>? FormulaTags(string spoken, string oldDefault)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(spoken, @"^\s*((?:\[[^\]]*\]\s*)+)");
+        if (!m.Success) return null;
+        var rest = spoken[m.Length..].Trim();
+        if (rest.Length == 0 || rest != System.Text.RegularExpressions.Regex.Replace(oldDefault.Trim(), @"[?!]+", ".")) return null;
+        var tags = System.Text.RegularExpressions.Regex.Matches(m.Groups[1].Value, @"\[[^\]]*\]").Select(x => x.Value).ToList();
+        if (oldDefault.Contains('?')) tags.RemoveAll(t => t.Equals("[Curious]", StringComparison.OrdinalIgnoreCase));
+        if (oldDefault.Contains('!')) tags.RemoveAll(t => t.Equals("[Forceful]", StringComparison.OrdinalIgnoreCase));
+        return tags;
+    }
+
+    /// <summary>The tag rule on a new in-game line: the tags, [Curious] for a ?, [Forceful] for a !, then the words with ?/! as a full stop.</summary>
+    public static string? WithTagFormula(List<string> tags, string newDefault)
+    {
+        newDefault = newDefault.Trim();
+        if (newDefault.Length == 0 || newDefault.StartsWith('[')) return null; // a voiced stage direction is a tag of its own
+        var t = new List<string>(tags);
+        if (newDefault.Contains('?')) t.Add("[Curious]");
+        if (newDefault.Contains('!')) t.Add("[Forceful]");
+        var words = System.Text.RegularExpressions.Regex.Replace(newDefault, @"[?!]+", ".");
+        return t.Count == 0 ? words : string.Join(" ", t) + " " + words;
     }
 
     /// <summary>Anything of yours on a line that a sync must not drop: takes, your spoken text or tags, Exclude, the omit override, a flag.</summary>
@@ -1451,12 +1483,12 @@ public sealed partial class Phase2Service
             var active = p.Lines.Where(l => l.Status != Phase1Status.Removed && !l.Excluded).ToList();
             if (voice.Naming == NamingMode.Legacy)
             {
-                int tooLong = active.Count(l => l.Kind == LineKind.TooLong && !l.UserEdited);
+                int tooLong = active.Count(l => l.Kind == LineKind.TooLong && (!l.UserEdited || (l.Final ?? l.Original).Trim().Length > ScriptRules.MaxLength));
                 if (tooLong > 0) list.Add($"{p.FileName}: {tooLong} TOO LONG WILL CTD line(s) were not fixed in {p.FixFileName}.");
             }
             // the same rows Phase 1 flags as not reviewed (a player-name line is not one of them)
             int broken = Phase1Service.UnreviewedFlags(p).Count(l => l.Kind == LineKind.Broken);
-            if (broken > 0) list.Add($"{p.FileName}: {broken} BROKEN LINE row(s) were never reviewed.");
+            if (broken > 0) list.Add($"{p.FileName}: {broken} BROKEN LINE row(s) are not decided yet.");
         }
         return list;
     }

@@ -34,6 +34,24 @@ function restoreScroll(snap) {
   requestAnimationFrame(() => { apply(); setTimeout(apply, 150); setTimeout(apply, 500); });
 }
 
+// Lists (mods, patches, FOMODs, the tools' projects) open where you left them, however you come back: ← Mods, the phase buttons, Ctrl+K…
+const LISTS = new Set(['mods', 'patches', 'vc', 'fomods', 'revoices', 'books', 'grunts']);
+const listTop = {};
+/** Called when a page has been put on screen ('' while none is). */
+export function pageShown(view) { const m = main(); if (m) m.dataset.page = view; }
+/** Remember how far down the list on screen is. A list narrowed by its search box opens unfiltered at the top, so it isn't remembered. */
+export function noteList() {
+  const m = main(), view = m && m.dataset.page;
+  if (!LISTS.has(view)) return;
+  const body = m.querySelector('.view-body');
+  const searching = [...m.querySelectorAll('.view-body input[type=text]')].some((x) => x.value.trim());
+  listTop[view] = body && !searching ? body.scrollTop : 0;
+}
+export function restoreList(view) {
+  const body = LISTS.has(view) && listTop[view] ? main().querySelector('.view-body') : null;
+  if (body) body.scrollTop = listTop[view];
+}
+
 const sameRoute = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Called by go() before it moves to another page. */

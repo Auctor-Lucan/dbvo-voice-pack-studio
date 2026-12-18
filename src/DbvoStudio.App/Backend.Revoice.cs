@@ -75,7 +75,7 @@ public sealed partial class Backend
                 {
                     if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Press Cancel there first.");
                     var id = S(p, "id");
-                    _lib.Backup("before-delete-revoice", _settings.BackupsToKeep);
+                    _lib.BackupFiles(_lib.JsonFilesIn(_lib.RevoiceFolder(id)), "before-delete-revoice", _settings.BackupsToKeep);
                     lock (_rv) _rv.Remove(id);
                     lock (_rvSessions) { if (_rvSessions.Remove(id, out var s)) s.Dispose(); }
                     var dir = _lib.RevoiceFolder(id);
@@ -92,6 +92,7 @@ public sealed partial class Backend
                     // Another output folder: the files written to the old one are not in the new one (they are left where they are).
                     if (!SameFolder(newOut, proj.OutputFolder)) { proj.ExportedFiles.Clear(); proj.ExportedTakes.Clear(); }
                     proj.OutputFolder = newOut;
+                    proj.WavLipFolder = S(p, "wavLipFolder", proj.WavLipFolder);
                     proj.Language = S(p, "language", proj.Language);
                     proj.VoiceTypePlugin = S(p, "voiceTypePlugin", proj.VoiceTypePlugin);
                     if (NB(p, "emotionTags") is { } et) proj.EmotionTags = et;
@@ -201,6 +202,19 @@ public sealed partial class Backend
             case "revoice.estimate": return await Locked(() => RvEstimate(p));
             case "revoice.generate": return StartRvGenerate(p);
             case "revoice.export": return StartRvExport(p);
+            case "revoice.exportWavLip": return StartRvWavLip(p);
+            case "revoice.purgeTakes":
+                return await Locked(() =>
+                {
+                    // Not while a task runs: a generation could be saving this project's takes at the same time.
+                    if (_jobCts != null) throw new InvalidOperationException("A task is running (see the bar at the top). Wait for it to finish, or press Cancel there, before deleting takes.");
+                    NoUndoHere();
+                    var proj = LoadRv(S(p, "id"));
+                    List<string>? ids = p.TryGetProperty("lineIds", out var li) && li.ValueKind == JsonValueKind.Array ? Strings(p, "lineIds") : null;
+                    int n = RvService().PurgeUnusedTakes(proj, ids);
+                    _lib.Save(proj);
+                    return new { removed = n, project = RvDto(proj) };
+                });
             case "revoice.staleExports": return await Locked(() => RevoiceService.StaleExports(LoadRv(S(p, "id"))));
             case "revoice.npcs":
             {
@@ -503,7 +517,7 @@ public sealed partial class Backend
         var s = RvSessionIfOpen(proj);
         return new
         {
-            proj.Id, proj.Name, proj.OutputFolder, proj.UseBaseGame, proj.Language, proj.EmotionTags, proj.ReferenceByEditorId,
+            proj.Id, proj.Name, proj.OutputFolder, proj.WavLipFolder, proj.UseBaseGame, proj.Language, proj.EmotionTags, proj.ReferenceByEditorId,
             proj.VoiceChanger, voice = proj.Voice, voiceTypePlugin = RvService().PluginName(proj),
             plugins = proj.Plugins.Select(x => new { x.Path, x.FileName, x.Target, x.BaseGame, exists = File.Exists(x.Path) }),
             sources = proj.Sources.OrderByDescending(x => x.Priority).Select(x => new { x.Id, x.Kind, x.Path, x.Priority, x.BaseGame, exists = x.Kind == "folder" ? Directory.Exists(x.Path) : File.Exists(x.Path) }),
@@ -523,7 +537,7 @@ public sealed partial class Backend
         l.SpokenEdited, tag = l.TagSuggestion, speaker = l.SpeakerKey, speakerName = l.SpeakerName, l.Npcs, cert = l.Certainty, l.Via,
         emo = ResponseInfo.EmotionNames.ElementAtOrDefault(l.Emotion) ?? "Neutral", emoV = l.EmotionValue, l.Notes, l.Quest, l.Topic, l.Plugin,
         l.Original, excl = l.Excluded, undo = l.UndoSpoken != null, plan = l.PlanId, status = l.Status.ToString(), err = l.LastError, sel = l.SelectedTakeId, selStamp = l.SelectedTake == null ? null : Core.Projects.Phase2Service.ExportStamp(l.SelectedTake), l.Marked, approved = l.Approved, effect = l.Effect, soften = l.Soften, noise = l.NoiseReduced, l.Gone, newSpeaker = l.NewSpeakerName,
-        takes = l.Takes.Select(t => new { t.Id, t.Slot, t.CreatedUtc, t.SpokenText, engine = t.Settings.Engine, model = t.Settings.ModelId, wav = t.WavPath.Replace('\\', '/'), t.DurationSeconds, t.Qa }),
+        takes = l.Takes.Select(t => new { t.Id, t.Slot, t.CreatedUtc, t.SpokenText, kept = t.Kept, engine = t.Settings.Engine, model = t.Settings.ModelId, wav = t.WavPath.Replace('\\', '/'), t.DurationSeconds, t.Qa }),
     };
 
     private object RvLine(JsonElement p, bool save = true)
@@ -584,12 +598,7 @@ public sealed partial class Backend
             case "keepUsedTake":
             {
                 NoUndoHere();
-                var root = _lib.RevoiceFolder(proj.Id);
-                foreach (var t in l.Takes.Where(t => t.Id != l.SelectedTakeId).ToList())
-                {
-                    try { File.Delete(Path.Combine(root, t.WavPath)); File.Delete(Path.Combine(root, t.LipPath)); } catch { }
-                    l.Takes.Remove(t);
-                }
+                RvService().PurgeUnusedTakes(proj, new[] { l.LineId });
                 break;
             }
         }
@@ -796,7 +805,7 @@ public sealed partial class Backend
                 int total = groups.Sum(g => g.Count()), offset = 0;
                 // A few new takes overwrite nothing, so they start at once; a backup (zip of the library) only before batches.
                 Emit("progress", new { kind = "generate", done = 0, total, failed = 0, current = (string?)null, message = (string?)null });
-                if (total > 5) _lib.Backup("before-revoice-" + proj.Name, _settings.BackupsToKeep, routine: true);
+                if (total > 5) _lib.BackupFiles(new[] { Path.Combine(_lib.RevoiceFolder(proj.Id), "project.json") }, "before-revoice-" + proj.Name, _settings.BackupsToKeep); // generating changes only this project
                 var session = proj.VoiceChanger ? RvSession(proj) : null;
                 foreach (var g in groups)
                 {
@@ -840,6 +849,33 @@ public sealed partial class Backend
                 await LiveEnd();
                 _jobCts = null;
             }
+        });
+        return true;
+    }
+
+    private object StartRvWavLip(JsonElement p)
+    {
+        if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Wait for it to finish, or press Cancel there.");
+        var id = S(p, "id");
+        var proj = LoadRv(id);
+        if (string.IsNullOrWhiteSpace(proj.WavLipFolder)) throw new InvalidOperationException("Set the WAV + LIP folder in Setup first.");
+        _jobCts = NewJob();
+        var ct = _jobCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var progress = new DirectProgress<Core.Projects.GenerationProgress>(x => Emit("progress", new { kind = "rv-wavlip", x.Done, x.Total, x.Failed, x.Current, message = "Writing WAV + LIP files" }));
+                var rep = await RvService().ExportWavLipAsync(proj, progress, ct);
+                Emit("jobDone", new { kind = "revoice-export", id, wavLip = true, ok = rep.Failed == 0, report = rep, folder = proj.WavLipFolder });
+            }
+            catch (OperationCanceledException) { Emit("jobDone", new { kind = "revoice-export", id, wavLip = true, ok = false, message = "Cancelled." }); }
+            catch (Exception ex)
+            {
+                App.Log("Revoice WAV + LIP export failed: " + ex);
+                Emit("jobDone", new { kind = "revoice-export", id, wavLip = true, ok = false, message = FriendlyError.From(ex) });
+            }
+            finally { _jobCts = null; }
         });
         return true;
     }

@@ -609,7 +609,9 @@ public sealed partial class Backend
                 string Note() => (skipped.Count > 0 ? $"{skipped.Count} line(s) skipped: " + string.Join(" ", skipped.Take(3)) + (skipped.Count > 3 ? " …" : "") : "")
                     + (firstError != null ? (skipped.Count > 0 ? " " : "") + "First error: " + firstError : "");
                 if (total == 0) { Emit("jobDone", new { kind, voiceId, ok = skipped.Count == 0, made = 0, message = Note() }); return; }
-                if (total > 5) _lib.Backup("before-variants-" + voice.Name, _settings.BackupsToKeep, routine: true);
+                // Variants change the home patches of these lines and the voice pack's variants file, nothing else.
+                if (total > 5) _lib.BackupFiles(groups.Select(g => g.Home.Patch).Where(hp => hp != null).Select(hp => Path.Combine(_lib.PatchFolder(hp!.Id), "patch.json"))
+                    .Append(Path.Combine(_lib.VariantsFolder(voiceId), "variants.json")), "before-variants-" + voice.Name, _settings.BackupsToKeep);
                 var svc = new Phase2Service(_lib, Runtime());
                 Emit("progress", new { kind, done = 0, total, failed = 0, current = (string?)null, message = (string?)null });
                 bool discrete = ModelCapabilities.HasDiscreteStability(voice.Eleven.ModelId);

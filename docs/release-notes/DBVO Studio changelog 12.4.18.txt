@@ -1,0 +1,4 @@
+Version 12.4.18
+
+NPC Revoice Tool, Voiced Books Tool and Variants
+- Generating a batch starts within seconds, as in Phase 2 since 12.4.17. Before a batch the app backs up only the project being generated (for Variants: the patches the new takes go to and the variants file), instead of every project file in the library.

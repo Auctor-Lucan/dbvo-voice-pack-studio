@@ -1,0 +1,11 @@
+Version 12.4.14
+
+DBVO Fix plugins
+- Your DBVO Fix plugins can keep the names you released them under. When an export finds an earlier fix plugin for the same mod under another name, the app asks once: use that name, the app's own, or one you type. The choice counts for every voice pack.
+- Phase 1 has a new button, Fix file name..., to change the name later.
+- Before an export replaces a fix plugin you made yourself, it shows the lines your file changes that the new one would not. You can replace it, leave it or cancel.
+- Every fix plugin an export replaces is first copied to the library, under backups, fix plugins. A fix plugin you made yourself is never deleted.
+
+Other
+- A non-breaking space at the start or end of a line is now seen as a space and trimmed when you import a plugin. Before, such a line counted as Valid.
+- Exports start faster with a large library.

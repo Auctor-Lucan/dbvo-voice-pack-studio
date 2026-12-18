@@ -480,7 +480,7 @@ public static partial class GruntBulk
             GruntService.ReleaseReverb(proj, old, folder);
             if (!Path.IsPathRooted(old.Source) && !proj.Events.Values.SelectMany(x => x.Lines).Any(l => l != old && l.Source == old.Source))
                 delete = GruntService.SourcePath(old, folder);
-            old.TrimStart = 0; old.TrimEnd = 0; old.FadeInMs = 0; old.FadeOutMs = 0; // the old take's trim doesn't fit the new one
+            GruntService.ClearTrim(old);
             line = old;
         }
         else

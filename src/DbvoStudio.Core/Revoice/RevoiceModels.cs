@@ -132,6 +132,8 @@ public sealed class RevoiceProject
     public string Language { get; set; } = "English";
     /// <summary>Loose files are written here as Sound\Voice\..., plus the new voice type plugin and its SkyPatcher / FLM files.</summary>
     public string OutputFolder { get; set; } = "";
+    /// <summary>Where Export WAV + LIP writes each line's chosen take (Sound\Voice\&lt;plugin&gt;\&lt;voice type&gt;\&lt;file&gt;.wav + .lip).</summary>
+    public string WavLipFolder { get; set; } = "";
     public Dictionary<string, SpeakerAssignment> Speakers { get; set; } = new();
     /// <summary>Engine settings shared by every speaker (model, stability, speed, tags, pronunciations…); each speaker only picks the engine and voice.</summary>
     public VoicePack Voice { get; set; } = new() { Name = "NPC Revoice", Naming = NamingMode.Legacy };

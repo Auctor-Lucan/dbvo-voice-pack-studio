@@ -95,7 +95,7 @@ public sealed partial class Backend
                 {
                     if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Press Cancel there first.");
                     var id = S(p, "id");
-                    _lib.Backup("before-delete-books", _settings.BackupsToKeep);
+                    _lib.BackupFiles(_lib.JsonFilesIn(_lib.BooksFolder(id)), "before-delete-books", _settings.BackupsToKeep);
                     lock (_bk) _bk.Remove(id);
                     lock (_bkSessions) _bkSessions.Remove(id);
                     var dir = _lib.BooksFolder(id);
@@ -625,7 +625,7 @@ public sealed partial class Backend
                 var svc = new Phase2Service(_lib, Runtime());
                 int total = groups.Sum(g => g.Lines.Count), offset = 0;
                 Emit("progress", new { kind = "generate", done = 0, total, failed = 0, current = (string?)null, message = (string?)null });
-                if (total > 5) _lib.Backup("before-books-" + proj.Name, _settings.BackupsToKeep, routine: true);
+                if (total > 5) _lib.BackupFiles(new[] { Path.Combine(_lib.BooksFolder(proj.Id), "project.json") }, "before-books-" + proj.Name, _settings.BackupsToKeep); // generating changes only this project
                 var folder = _lib.BooksFolder(proj.Id);
                 foreach (var g in groups)
                 {

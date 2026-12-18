@@ -1,0 +1,9 @@
+Version 12.4.21
+
+Backups
+- Deleting no longer waits for a backup of the whole library. Removing a plugin or topic file from a mod, and deleting a mod, a DBVO Patch, a FOMOD project, an NPC Revoice, Voiced Books or Player Grunts project, a voice pack or a DDF copy, each zipped every project file in the library first, which took a minute or more on a big library. Now only the files of the thing you delete are backed up, in a second or so.
+- The same goes for re-importing or building a FOMOD (only the FOMOD project is backed up), merging takes from another patch, importing an earlier pack and getting lost audio back from your ElevenLabs history (only that patch), and the one-time iteration space repair at start (only each repaired mod).
+- Create mods and import and Back up now still zip the whole library.
+
+Phase 2
+- When a Phase 1 edit or a mod update changes a line whose spoken text is the in-game line with tags in front, and ? and ! read as a full stop, the tags now go on the new line by themselves. [Curious] and [Forceful] follow the new line's own ? and !. Before, the old words were kept and the line was marked In-game line changed, so the spoken text no longer matched the line. A take of the old words shows as Edited since take. Spoken text with words you changed yourself is still kept and marked In-game line changed.

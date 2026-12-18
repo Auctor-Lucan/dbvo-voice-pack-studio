@@ -557,7 +557,7 @@ public sealed class Phase1Service
     {
         line.Final = string.IsNullOrWhiteSpace(text) ? null : Rules.ScriptRules.Detofu(text.Trim());
         line.UserEdited = line.Final != line.Suggested;
-        line.Reviewed = true;
+        line.Reviewed = line.Final != null || !line.IsFlagged;
         if (line.Status == Phase1Status.ChangedInMod) line.Status = Phase1Status.Active;
     }
 
@@ -569,14 +569,53 @@ public sealed class Phase1Service
         line.Reviewed = true;
     }
 
+    /// <summary>Voice a line (true), keep it silent (false) or go back to the default (null). Voicing a flagged line with no final text keeps the text the mod wrote.</summary>
+    public static void SetVoice(Phase1Line line, bool? voice)
+    {
+        if (voice == true)
+        {
+            if (line.Final == null && line.WasFlagged) RevertToOriginal(line);
+            line.IncludeAnyway = true;
+        }
+        line.VoiceApproved = voice;
+        line.Reviewed = !line.IsFlagged;
+    }
+
+    /// <summary>
+    /// Confirm the line. A flagged line nobody decided on is voiced: as reworded, or as the mod wrote it when it has no final text
+    /// (a stage direction stays silent unless asked). A line the user silenced stays silent.
+    /// </summary>
+    public static void Approve(Phase1Line line, bool voiceStageDirection = false)
+    {
+        // Before 12.4.13, Approve on an empty flagged line saved "not voiced" and "no fix" for it; pressing it again now voices the line.
+        bool oldApprove = line.Final == null && line.VoiceApproved == false && line.FixApproved == false;
+        bool iterations = line.Variants.Any(v => !string.IsNullOrWhiteSpace(v));
+        if (line.WasFlagged && !line.IsResolved && !iterations && !line.IsStageDirection && (line.VoiceApproved != false || oldApprove))
+        {
+            if (oldApprove) line.FixApproved = null;
+            if (line.Final == null) RevertToOriginal(line);
+            SetVoice(line, !line.IsStageDirection || voiceStageDirection);
+        }
+        else if (line.Final == null)
+        {
+            line.Reviewed = !line.IsFlagged;
+            return;
+        }
+        bool voiceNow = line.Voiced, fixNow = line.NeedsOverride;
+        line.VoiceApproved ??= line.IsStageDirection ? voiceStageDirection : voiceNow;
+        line.FixApproved ??= fixNow;
+        line.Reviewed = !line.IsFlagged;
+    }
+
     public static void AcceptSuggestion(Phase1Line line)
     {
+        if (line.Suggested == null) return; // nothing to use: keep the text
         line.Final = line.Suggested;
         line.UserEdited = false;
         line.Reviewed = true;
     }
 
-    /// <summary>Flagged rows (BROKEN / TOO LONG) the user has never opened: shown as a warning before Phase 2.</summary>
+    /// <summary>Flagged rows (BROKEN / TOO LONG) the user has not decided on: shown as a warning before Phase 2.</summary>
     public static List<Phase1Line> UnreviewedFlags(ModPlugin p) =>
         p.Lines.Where(l => l.Status != Phase1Status.Removed && l.IsFlagged && !l.Reviewed && !l.Excluded).ToList();
 
@@ -609,7 +648,7 @@ public sealed class Phase1Service
     /// When the plugin no longer needs a DBVO Fix plugin (every edit was undone), delete an earlier one in these
     /// folders, so the old edits don't stay in the game (not with <paramref name="keepExistingFix"/>).
     /// </param>
-    public List<string> WriteOutputs(Mod mod, ModPlugin p, IEnumerable<string> fixFolders, string topicFolder, bool keepExistingFix = false, bool removeStaleFix = false)
+    public List<string> WriteOutputs(Mod mod, ModPlugin p, IEnumerable<string> fixFolders, string topicFolder, bool keepExistingFix = false, bool removeStaleFix = false, ISet<string>? keepFiles = null)
     {
         var written = new List<string>();
         var topicPath = Path.Combine(topicFolder, TopicFileName(p));
@@ -623,8 +662,10 @@ public sealed class Phase1Service
                 foreach (var folder in fixFolders.Where(f => !string.IsNullOrWhiteSpace(f)).Distinct(StringComparer.OrdinalIgnoreCase))
                 {
                     var stale = Path.Combine(folder, p.FixFileName);
-                    if (!File.Exists(stale)) continue;
-                    try { File.Delete(stale); written.Add("Removed (no edits left): " + stale); } catch { }
+                    if (!File.Exists(stale) || keepFiles?.Contains(Path.GetFullPath(stale)) == true) continue;
+                    // A fix plugin made by hand (its name was kept) is the user's: only this app's own file goes.
+                    try { if (!FixNames.IsStudioMade(PluginFile.Read(stale))) continue; } catch { continue; }
+                    try { FixNames.Keep(_lib, stale); File.Delete(stale); written.Add("Removed (no edits left): " + stale); } catch { }
                 }
             return written;
         }
@@ -638,7 +679,8 @@ public sealed class Phase1Service
         {
             Directory.CreateDirectory(folder);
             var path = Path.Combine(folder, p.FixFileName);
-            if (keepExistingFix && File.Exists(path)) continue;
+            if (File.Exists(path) && (keepExistingFix || keepFiles?.Contains(Path.GetFullPath(path)) == true)) continue;
+            FixNames.Keep(_lib, path, bytes);
             FixPluginWriter.WriteSafely(path, bytes);
             written.Add(path);
         }

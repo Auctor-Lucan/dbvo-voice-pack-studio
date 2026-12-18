@@ -244,6 +244,9 @@ public static partial class GruntService
             var added = AddFiles(p, ev, audio);
             files += added.Count;
             if (added.Count > 0) touched.Add(ev.Id);
+            // SPVS plays an SPVS pack's .xwm lines with a still mouth: they come in as they play there.
+            if (p.Target == GruntTargets.Spvs && spvsRoot != null)
+                foreach (var l in added.Where(l => l.Source.EndsWith(".xwm", StringComparison.OrdinalIgnoreCase))) l.LipsOff = true;
         }
 
         foreach (var ev in cat.Events.Where(e => e.Kind == "pool"))
@@ -353,7 +356,7 @@ public static partial class GruntService
                 if (!File.Exists(dest)) File.Copy(src, dest);
                 src = dest;
             }
-            return new GruntLine { Source = src, Origin = l.Origin, Text = l.Text, FileName = l.FileName, Slot = slot ?? l.Slot, DurationSeconds = l.DurationSeconds, SampleRate = l.SampleRate, Channels = l.Channels };
+            return new GruntLine { Source = src, Origin = l.Origin, Text = l.Text, FileName = l.FileName, LipsOff = l.LipsOff, Slot = slot ?? l.Slot, DurationSeconds = l.DurationSeconds, SampleRate = l.SampleRate, Channels = l.Channels };
         }
         foreach (var ev in intoCat.Events)
         {
@@ -453,6 +456,8 @@ public static partial class GruntService
         if (fmt == "fuz" && !tools.Lip) Warn(p.Target == GruntTargets.Ddf
             ? "FaceFXWrapper or FonixData.cdf isn't set, so the .fuz files get no lip sync data (mouths don't move with the words)."
             : "FaceFXWrapper or FonixData.cdf isn't set, so the .fuz files get no lip sync data (grunts rarely need it).");
+        if (p.Target == GruntTargets.Spvs && fmt == "wav" && !tools.Xwma && cat.Events.Any(e => e.Kind == "pool" && p.Events.TryGetValue(e.Id, out var s) && !s.Skipped && s.Lines.Any(l => l.LipsOff)))
+            Err("Lines with Lips off are written as XWM files, which need xWMAEncode.exe. Pick it in Global Settings → General & tools → Tools, or turn Lips on for them.");
         if (!tools.Ffmpeg) Err("ffmpeg.exe wasn't found. Pick it in Global Settings → General & tools → Tools.");
         if (p.Audio.Normalize && (p.Audio.TargetLufs > -6 || p.Audio.TargetLufs < -40)) Err("The loudness target must be between -40 and -6 LUFS.");
 
@@ -642,6 +647,7 @@ public static partial class GruntService
             {
                 var parent = ev.Folder.Split('\\')[0];
                 var stem = (ev.Key.Length > 0 ? ev.Key : Regex.Replace(ev.Folder, @"[^A-Za-z0-9]", "")).ToLowerInvariant();
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // without extension: a .wav and a .xwm of one name would share their subtitle
                 for (int i = 0; i < st.Lines.Count; i++)
                 {
                     var l = st.Lines[i];
@@ -653,11 +659,12 @@ public static partial class GruntService
                     if (namesInParent.TryGetValue(parent + "|" + name, out var other) && other != ev.Id)
                         Err($"{ev.Label}: the file name {name} is also used in {byLabel(other)}; SPVS needs names unique within {parent}.", ev.Id, l.Id);
                     namesInParent[parent + "|" + name] = ev.Id;
-                    var ext = fmt == "fuz" ? ".fuz" : Ext(fmt, true);
-                    var rel = $@"{addRoot}\{ev.Folder}\{name}{ext}";
-                    if (plan.Files.Any(f => f.Rel.Equals(rel, StringComparison.OrdinalIgnoreCase))) { Err($"{ev.Label}: two lines would be written as {name}{ext}.", ev.Id, l.Id); continue; }
-                    plan.Files.Add(new PlannedFile { Rel = rel, Kind = "audio", Line = l, EventId = ev.Id, Format = fmt });
-                    if (p.Spvs.Subtitles && l.Text.Trim().Length > 0 && !vanilla)
+                    // Audio Util moves the mouth for .wav and .fuz, never for .xwm.
+                    var lf = l.LipsOff ? "xwm" : fmt;
+                    var rel = $@"{addRoot}\{ev.Folder}\{name}{Ext(lf, true)}";
+                    if (!names.Add(name)) { Err($"{ev.Label}: two lines would be written as {name}.", ev.Id, l.Id); continue; }
+                    plan.Files.Add(new PlannedFile { Rel = rel, Kind = "audio", Line = l, EventId = ev.Id, Format = lf });
+                    if (p.Spvs.Subtitles && l.Text.Trim().Length > 0)
                         plan.Files.Add(new PlannedFile { Rel = $@"{addRoot}\{ev.Folder}\{name}.toml", Kind = "subtitle", EventId = ev.Id, Bytes = new UTF8Encoding(false).GetBytes($"{lang} = \"{TomlEscape(l.Text.Trim())}\"\r\n") });
                 }
                 if (fmt == "xwm") Info($"{ev.Label}: XWM files play without lip sync in SPVS (WAV and FUZ have it).", ev.Id);
@@ -667,7 +674,8 @@ public static partial class GruntService
                 for (int i = 0; i < ev.VanillaNames.Count; i++)
                 {
                     var l = st.Lines[i % st.Lines.Count];
-                    plan.Files.Add(new PlannedFile { Rel = $@"Sound\Voice\{GruntCatalogs.SpvsPlugin}\SPVS_Replace{slot}\{ev.VanillaNames[i]}{Ext(fmt, true)}", Kind = "audio", Line = l, EventId = ev.Id, Format = fmt });
+                    var lf = l.LipsOff ? "xwm" : fmt;
+                    plan.Files.Add(new PlannedFile { Rel = $@"Sound\Voice\{GruntCatalogs.SpvsPlugin}\SPVS_Replace{slot}\{ev.VanillaNames[i]}{Ext(lf, true)}", Kind = "audio", Line = l, EventId = ev.Id, Format = lf });
                 }
                 if (st.Lines.Count < ev.VanillaNames.Count) Info($"{ev.Label}: the vanilla-based method has {ev.VanillaNames.Count} fixed files; your {st.Lines.Count} line(s) are repeated to fill them.", ev.Id);
                 else if (st.Lines.Count > ev.VanillaNames.Count) Info($"{ev.Label}: the vanilla-based method has only {ev.VanillaNames.Count} fixed files, so lines after the first {ev.VanillaNames.Count} are only used by the script-based method.", ev.Id);

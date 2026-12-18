@@ -1,5 +1,5 @@
 // Phase 2: DBVO Patches (voice pack x mods) and Voice Changer patches — generation grid, takes, export.
-import { flashRow, TOOL_TIPS, popover, rpc, on, h, clear, toast, fail, modal, confirmBox, prompt, store, VGrid, debounce, diffAdded, aiReady, autotagSummary, switchEl, segmented, popupMenu, columnsMenu, tip, icon, ringIcon, mergeInto, askFixOverwrite, needInfo, helpButton, generateButton, outputFormats, withBusy, pathText, pathRows, pathList, searchLamp, dragSource, dragTarget, closeAllModals, closeDialogOf, namingLabel, afterPointer, spinTracker, mediaPath } from './lib.js';
+import { flashRow, TOOL_TIPS, popover, rpc, on, h, clear, toast, fail, modal, confirmBox, prompt, store, VGrid, debounce, diffAdded, aiReady, autotagSummary, switchEl, segmented, popupMenu, columnsMenu, tip, icon, ringIcon, mergeInto, askFixOverwrite, askFixNames, needInfo, helpButton, generateButton, outputFormats, withBusy, pathText, pathRows, pathList, searchLamp, dragSource, dragTarget, closeAllModals, closeDialogOf, namingLabel, afterPointer, spinTracker, mediaPath } from './lib.js';
 import { app, go, refreshState } from './app.js';
 import { bulkTagDialog as sharedBulkTagDialog, insertTagAtCaret, findReplaceDialog } from './tagtools.js';
 import { recordTake } from './recorder.js';
@@ -1459,9 +1459,10 @@ export async function patchView(id) {
   // DBVO Fix plugins already in the final folder: with Overwrite (Folders & options) on they are replaced after you
   // confirm the list; with it off they are kept.
   async function fixChoice() {
-    if (patch.overwriteFix === false) return { keepFix: true };
+    const names = await askFixNames({ id }); if (!names) return null;
+    if (patch.overwriteFix === false) return { keepFix: true, ...names };
     const ow = await askFixOverwrite(await rpc('patch.fixConflicts', { id }).catch(() => []));
-    return ow == null ? null : { keepFix: !ow };
+    return ow == null ? null : { keepFix: !ow, ...names };
   }
 
   // .fuz files from earlier exports whose lines are no longer exported (excluded, removed or renamed in Phase 1):

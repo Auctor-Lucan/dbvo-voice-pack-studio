@@ -1,6 +1,6 @@
 // Phase 1: Mods list and the per-plugin workspace.
 import { findReplaceDialog } from './tagtools.js';
-import { rpc, h, clear, toast, fail, modal, confirmBox, prompt, store, VGrid, droppedPaths, debounce, popupMenu, columnsMenu, switchEl, askFixOverwrite, icon, helpButton, segmented, pathText, pathRows, pathList, searchLamp, closeDialogOf, afterPointer } from './lib.js';
+import { rpc, h, clear, toast, fail, modal, confirmBox, prompt, store, VGrid, droppedPaths, debounce, popupMenu, columnsMenu, switchEl, askFixOverwrite, askFixNames, fixNameDialog, icon, helpButton, segmented, pathText, pathRows, pathList, searchLamp, closeDialogOf, afterPointer } from './lib.js';
 import { app, go, refreshState } from './app.js';
 import { proofreadDialog } from './proofread.js';
 
@@ -18,6 +18,10 @@ export function kindBadge(l) {
   if (l.resolved && l.stage) return h('span.badge.b-fixed', { title: `Was ${(KIND_LABEL[l.kind] || [l.kind])[0]}; now a stage direction you ${l.voiced ? 'voice' : 'keep silent'}.` }, l.voiced ? 'Fixed · voiced' : 'Fixed · silent');
   if (l.resolved) return h('span.badge.b-fixed', { title: `Was ${(KIND_LABEL[l.kind] || [l.kind])[0]}; the final text now passes the script.` }, 'Fixed ✓');
   if ((l.variants || []).length && !l.isPlayerName && (l.kind === 'Broken' || l.kind === 'TooLong')) return h('span.badge.b-fixed', { title: `Was ${(KIND_LABEL[l.kind] || [l.kind])[0]}; the line stays as the mod wrote it and its ${l.variants.length} iteration(s) go into the topic file.` }, 'ITERATIONS ADDED');
+  if (l.wasFlagged && !l.flagged && l.voiceApproved != null) {
+    if (l.kind === 'TooLong' && (l.final ?? l.original).trim().length > 150) return h('span.badge.b-toolong', { title: 'You kept this line as it is. It is over 150 characters, which crashes DBVO.' }, l.voiceApproved ? 'TOO LONG · voiced' : 'TOO LONG · silent');
+    return h('span.badge.b-valid', { title: 'The script flagged this line; you decided to ' + (l.voiceApproved ? 'voice it as written.' : 'keep it silent.') }, l.voiceApproved ? 'Approved ✓' : 'Silent ✓');
+  }
   if (l.isPlayerName && l.kind !== 'TooLong') return h('span.badge.b-player', 'PLAYER NAME');
   const [t, c] = KIND_LABEL[l.kind] || [l.kind, 'b-skip'];
   return h('span.badge.' + c, t);
@@ -374,7 +378,7 @@ export async function modView(id) {
   function finalInput(l) {
     if (l.status === 'Removed') return h('span.faint', l.final || '');
     const aliasLine = l.hasOtherAlias && !l.isPlayerName;
-    const inp = h('input', { type: 'text', value: l.final ?? '', placeholder: aliasLine ? ((l.variants || []).length ? 'Line left as is: its iterations are voiced' : 'Fix this line, or add iterations →') : l.flagged ? 'Fix this line, or leave empty' : '' });
+    const inp = h('input', { type: 'text', value: l.final ?? '', placeholder: aliasLine ? ((l.variants || []).length ? 'Line left as is: its iterations are voiced' : 'Fix this line, or add iterations →') : l.flagged ? 'Reword, approve or silence this line' : '' });
     if (l.needsOverride) inp.style.color = 'var(--link)';
     inp.addEventListener('change', () => act(l, 'setFinal', inp.value));
     inp.addEventListener('focus', () => { if (focusedKey !== l.key) { focusedKey = l.key; renderInspector(); } });
@@ -482,12 +486,22 @@ export async function modView(id) {
     } catch (e) { fail(e); }
   }
 
+  // Voicing a line the game can't play (an alias) or that crashes DBVO (over 150 characters) is the user's call, after a warning.
+  async function riskOk(lines) {
+    const bare = lines.filter((l) => !(l.variants || []).length && !l.excluded);
+    const alias = bare.filter((l) => /<(Alias|Global)/i.test((l.final ?? l.original).trim().split(' (')[0]) && !l.isPlayerName).length;
+    const long = bare.filter((l) => (l.final ?? l.original).trim().length > 150).length;
+    if (!alias && !long) return true;
+    return confirmBox('Voice these lines as written?', [alias ? `${alias} line(s) have an <Alias=…> or <Global=…>. The game shows a name or number there, so DBVO won't find the file, and generating it still costs credits. Iterations are the way to voice these.` : '', long ? `${long} line(s) are over 150 characters, which crashes DBVO.` : ''].filter(Boolean).join('\n\n'), 'Voice anyway', true);
+  }
+
   async function act(l, action, value) {
+    if (((action === 'voice' && value === true) || (action === 'approve' && (l.flagged || l.final == null))) && !(await riskOk([l]))) { renderInspector(); return; }
     try {
       const r = await rpc('line1.update', { modId: mod.id, plugin: plugin.fileName, key: l.key, action, value });
       Object.assign(l, r.line);
       Object.assign(plugin, { ...r.plugin, lines: plugin.lines });
-      grid.refreshRow(l.key, action !== 'review');
+      grid.refreshRow(l.key, true);
       // Drawn after a click in progress, so the button pressed (often right after typing) still gets the click.
       afterPointer('p1:act', () => { if (focusedKey === l.key) renderInspector(); renderTabs(); renderActions(); });
     } catch (e) { fail(e); }
@@ -511,7 +525,7 @@ export async function modView(id) {
       unreviewed: L.filter((l) => l.flagged && !l.reviewed && live(l)).length,
       player: L.filter((l) => l.isPlayerName && live(l)).length,
       changed: L.filter((l) => l.status === 'ChangedInMod').length,
-      edited: L.filter((l) => l.userEdited).length,
+      edited: L.filter((l) => l.userEdited && l.final !== l.original).length,
       alias: L.filter((l) => l.hasOtherAlias && !l.isPlayerName && live(l)).length,
       iter: L.filter((l) => (l.variants || []).length).length,
       hidden: L.filter((l) => l.hiddenByPrompts && !l.includeAnyway).length,
@@ -535,7 +549,7 @@ export async function modView(id) {
         case 'hidden': if (!(l.hiddenByPrompts && !l.includeAnyway)) return false; break;
         case 'excluded': if (!l.excluded) return false; break;
         case 'removed': if (l.status !== 'Removed') return false; break;
-        case 'edited': if (!l.userEdited) return false; break;
+        case 'edited': if (!(l.userEdited && l.final !== l.original)) return false; break;
         case 'alias': if (!(l.hasOtherAlias && !l.isPlayerName && live(l))) return false; break;
         case 'iter': if (!(l.variants || []).length) return false; break;
       }
@@ -624,11 +638,21 @@ export async function modView(id) {
       if (plugin.importedFixPlugin) tabs.append(h('button.appr.on.demo.fix.fix-remove', { title: `DBVO Fix plugin imported: ${plugin.importedFixPlugin}\nClick to remove it: the lines it changed get their earlier text back`, onclick: removeFix }, 'Fix'));
       tabs.append(h('button.btn.sm', { onclick: importFix, title: 'Take the texts of a DBVO Fix plugin you made earlier (for example with xEdit) into this plugin\'s lines' },
         plugin.importedFixPlugin ? `Imported: ${plugin.importedFixPlugin} · import again…` : 'Import existing DBVO Fix plugin…'));
+      if (plugin.needsFix) tabs.append(h('button.btn.sm', { title: `The DBVO Fix plugin is written as ${plugin.fixFileName}. Click to use another file name`, onclick: renameFix }, 'Fix file name…'));
     }
     if (plugin && plugin.playerNames) {
       tabs.append(h('button.btn.sm', { onclick: () => exportPlayerNames([]), title: 'Save the <Alias=Player> lines as a topic .txt in Downloads, for your player-name patches' }, `Export ${plugin.playerNames} player-name line(s)`));
     }
     if (plugin) tabs.append(h('button.btn.sm.ghost.danger', { onclick: deletePlugin, title: 'Remove this plugin (or topic file) and its Phase 1 work from the mod' }, 'Remove plugin…'));
+  }
+
+  async function renameFix() {
+    try {
+      const m = await fixNameDialog(id, plugin);
+      if (!m) return;
+      mod = m; plugin = mod.plugins.find((x) => x.fileName === plugin.fileName); renderAll();
+      toast(`The DBVO Fix plugin will be written as ${plugin.fixFileName}.`);
+    } catch (e) { fail(e); }
   }
 
   async function deletePlugin() {
@@ -660,7 +684,7 @@ export async function modView(id) {
       h('span.legend-item', h('span.appr.on.demo.fix', 'Fix'), '= Edit in the DBVO Fix plugin'),
       h('span.legend-item', h('span.appr.on.demo', h('span.note', '♪')), '= Voiced in Phase 2'),
       h('span.legend-item', h('span.demo-ex', icon('ban', { size: 14 })), '= Not voiced (excluded)'));
-    filters.append(h('div.filter-chips', opt('all', 'All', 'Every player line of this plugin'), opt('fixes', 'In DBVO Fix', 'Lines whose in-game text goes into the DBVO Fix plugin'), opt('notvoiced', 'Not voiced', 'Lines that won\'t be voiced in Phase 2'), opt('flagged', 'Flagged', 'BROKEN or TOO LONG WILL CTD lines to review'), opt('unreviewed', 'Not reviewed', 'Lines you haven\'t looked at yet'),
+    filters.append(h('div.filter-chips', opt('all', 'All', 'Every player line of this plugin'), opt('fixes', 'In DBVO Fix', 'Lines whose in-game text goes into the DBVO Fix plugin'), opt('notvoiced', 'Not voiced', 'Lines that won\'t be voiced in Phase 2'), opt('flagged', 'Flagged', 'BROKEN or TOO LONG WILL CTD lines: reword, approve (♪ voiced), silence or exclude them'), opt('unreviewed', 'Not reviewed', 'Flagged lines you haven\'t decided on yet'),
       opt('stage', 'Stage directions', 'Lines that are only an action, such as (Intimidate)'), opt('player', 'Player names', 'Lines with the player\'s name, voiced in a player-name patch'),
       opt('changed', 'Changed in mod', 'Lines a newer version of the mod changed'), opt('edited', 'Edited by you', 'Lines whose in-game text you edited'), opt('alias', 'Alias lines', 'Lines with an <Alias=…> that shows as a name or place in game: add iterations for each way it can read'), opt('iter', 'With iterations', 'Lines that add written-out iterations to the topic file'), opt('hidden', 'Hidden', 'Lines that look like an EditorID rather than something the player says: hidden and unvoiced until you click ♪'), opt('excluded', 'Excluded', 'Lines left out of voicing'), opt('removed', 'Removed', 'Lines a newer version of the mod removed'), h('div.spacer'), legend),
       h('div.filter-tools',
@@ -713,12 +737,11 @@ export async function modView(id) {
       sel.length ? h('span.dim', `${sel.length} selected`) : null,
       sel.length ? h('button.btn.sm', { title: 'Use the script\'s suggestion for the ticked lines', onclick: () => bulk('accept') }, 'Use suggestions') : null,
       sel.length ? h('button.btn.sm', { title: 'Undo edits on the ticked lines', onclick: () => bulk('revert') }, 'Back to original') : null,
-      sel.length ? h('button.btn.sm', { title: 'Confirm voicing and the DBVO Fix edit as they stand, and mark the rows reviewed (stage directions stay silent)', onclick: () => bulk('approve') }, 'Approve') : null,
+      sel.length ? h('button.btn.sm', { title: 'Approve the ticked lines. Flagged lines are voiced, as the mod wrote them when they have no final text. Stage directions and lines you silenced stay silent', onclick: () => bulk('approve') }, 'Approve') : null,
       sel.length ? h('button.btn.sm', { title: 'Voice the ticked lines (topic file)', onclick: () => bulk('voiceOn') }, '♪ Voice') : null,
-      sel.length ? h('button.btn.sm', { title: 'Don\'t voice the ticked lines', onclick: () => bulk('voiceOff') }, '♪ Silent') : null,
+      sel.length ? h('button.btn.sm', { title: 'Don\'t voice the ticked lines (clears the flag)', onclick: () => bulk('voiceOff') }, '♪ Silent') : null,
       sel.length ? h('button.btn.sm', { title: 'Write the ticked lines\' edits to the DBVO Fix plugin', onclick: () => bulk('fixOn') }, 'Fix on') : null,
       sel.length ? h('button.btn.sm', { title: 'Keep the ticked lines\' edits out of the DBVO Fix plugin', onclick: () => bulk('fixOff') }, 'Fix off') : null,
-      sel.length ? h('button.btn.sm', { title: 'Mark the ticked rows as looked at, without changing anything', onclick: () => bulk('review') }, 'Mark reviewed') : null,
       sel.length ? h('button.btn.sm', { title: 'Leave the ticked lines out of the topic file and DBVO Fix plugin', onclick: () => bulk('exclude') }, 'Exclude') : null,
       sel.length ? h('button.btn.sm', { title: 'Bring excluded lines back', onclick: () => bulk('include') }, 'Include') : null,
       h('button.btn.sm.ghost', { title: 'Tick or untick every row in the current filter', onclick: () => grid.selectAll(!sel.length) }, sel.length ? 'Clear selection' : 'Select all shown'),
@@ -741,7 +764,8 @@ export async function modView(id) {
         { disabled: !l.changed, title: l.changed ? 'Off: the game keeps the plugin\'s original text' : 'The text is unchanged, so there is nothing to write' }),
       l.voiceApproved != null || l.fixApproved != null ? h('button.btn.sm.ghost', { style: { alignSelf: 'flex-start' }, title: 'Forget your choices and use the defaults again', onclick: async () => { await act(l, 'voice', null); await act(l, 'fix', null); } }, 'Back to defaults') : null,
       l.voiced && l.final && l.final.includes('*') ? h('div.check.bad', 'Still contains *: ElevenLabs reads it as "asterisk".') : null,
-      l.flagged && !l.stage ? h('button.btn.sm.primary', { style: { alignSelf: 'flex-start' }, title: 'Confirm both choices as shown and mark the line reviewed', onclick: () => act(l, 'approve') }, 'Approve') : null);
+      l.flagged && !l.stage ? h('button.btn.sm.primary', { style: { alignSelf: 'flex-start' }, title: 'Voice this line, as the mod wrote it when it has no final text, and clear the flag', onclick: () => act(l, 'approve') }, 'Approve') : null,
+      l.flagged && !l.stage ? h('button.btn.sm', { style: { alignSelf: 'flex-start' }, title: 'Make no sound file for this line, and clear the flag', onclick: () => act(l, 'voice', false) }, 'Keep silent') : null);
   }
 
   function helpFor(l) {
@@ -760,7 +784,7 @@ export async function modView(id) {
           h('li', 'Reword it in the box below so the subtitle reads well. Stage directions can go in a trailing (parenthesis): DBVO keeps that out of the voice and the filename. For example "No, thank you. *laughs*" can become "No, thank you. (laughs)".'),
           l.hasOtherAlias ? h('li', 'For an alias, either reword the line so no placeholder remains, or keep it and add iterations (+ Iter. in the list, or Iterations below): the line written out with each name or place it can show in game, one voice file each.') : null,
           h('li', 'Your text goes into the DBVO Fix plugin and the topic file automatically. No need to copy it anywhere by hand.'),
-          h('li', 'Left as is, the plugin keeps its original line and this line stays unvoiced.')));
+          h('li', 'Is the line fine as the mod wrote it? Approve voices it as written; Keep silent leaves it unvoiced. Both clear the flag. Left alone, it stays unvoiced.')));
     }
     if (l.kind === 'TooLong') {
       return h('div.help.warn',
@@ -828,7 +852,6 @@ export async function modView(id) {
         h('p', h('span.dim', 'Was: '), l.previousOriginal || '—'), h('p', h('span.dim', 'Your earlier final: '), l.previousFinal || '—'),
         h('div.row', h('button.btn.sm', { title: 'The mod update changed this line; keep your edit', onclick: () => act(l, 'keepPrevious') }, 'Keep my earlier edit'), h('button.btn.sm', { title: 'Drop your edit and use the updated text', onclick: () => act(l, 'acceptChange') }, 'Use the new text'))) : null,
     );
-    if (!l.reviewed && l.flagged) act(l, 'review');
   }
 
   function variantsEditor(l) {
@@ -839,6 +862,8 @@ export async function modView(id) {
   }
 
   async function bulk(action) {
+    const ticked = plugin.lines.filter((l) => grid.selected.has(l.key));
+    if ((action === 'voiceOn' || action === 'approve') && !(await riskOk(action === 'approve' ? ticked.filter((l) => l.flagged || (l.final == null && (l.voiceApproved !== false || l.fixApproved === false))) : ticked))) return;
     try {
       mod = await rpc('line1.bulk', { modId: mod.id, plugin: plugin.fileName, keys: [...grid.selected], action });
       plugin = mod.plugins.find((p) => p.fileName === plugin.fileName);
@@ -994,9 +1019,12 @@ export async function modView(id) {
     const folder = await rpc('pick.folder', { title: 'Folder for topic files and DBVO Fix plugins' });
     if (!folder) return;
     try {
+      const names = await askFixNames({ modId: id, folder });
+      if (!names) return;
       const ow = await askFixOverwrite(await rpc('mod.fixConflicts', { id, folder }).catch(() => []));
       if (ow == null) return;
-      const written = await rpc('mod.writeOutputs', { id, fixFolders: [folder], topicFolder: folder, keepFix: !ow });
+      const written = await rpc('mod.writeOutputs', { id, fixFolders: [folder], topicFolder: folder, keepFix: !ow, ...names });
+      await reload();
       await modal('Files written', [pathList(written)]);
     } catch (e) { fail(e); }
   }
@@ -1004,8 +1032,8 @@ export async function modView(id) {
   async function toPhase2() {
     const unreviewed = mod.plugins.flatMap((p) => p.lines.filter((l) => l.flagged && !l.reviewed && live(l)).map((l) => ({ p, l })));
     if (unreviewed.length) {
-      const choice = await modal('Flagged lines not reviewed', [
-        h('div', `${unreviewed.length} BROKEN LINE / TOO LONG WILL CTD row(s) were never opened. Unresolved rows get no override: the game keeps its original text and the line is not voiced.`),
+      const choice = await modal('Flagged lines not decided', [
+        h('div', `${unreviewed.length} BROKEN LINE / TOO LONG WILL CTD row(s) have no decision yet. Undecided rows get no override: the game keeps its original text and the line is not voiced.`),
         h('div.box', { style: { maxHeight: '200px', overflow: 'auto' } }, unreviewed.slice(0, 40).map(({ p, l }) => h('div.row', { style: { flexWrap: 'nowrap' } }, kindBadge(l), h('span.mono.faint', { style: { whiteSpace: 'nowrap', flexShrink: 0 } }, p.fileName), h('span.ellipsis', { style: { minWidth: 0 } }, l.original)))),
       ], [{ label: 'Continue anyway', value: 'go' }, { label: 'Show them', primary: true, value: 'show' }], { help: 'continue-to-phase-2' });
       if (!choice) return;

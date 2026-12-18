@@ -712,7 +712,7 @@ public sealed partial class Backend
         var pk = DdfIndexNow().Copies.FirstOrDefault(x => x.Id.Equals(packId, StringComparison.OrdinalIgnoreCase)) ?? throw new InvalidOperationException("That isn't one of your copies.");
         var users = DdfUsers(pk.Id);
         if (users.Count > 0) throw new InvalidOperationException($"These projects voice the copy: {string.Join(", ", users)}. Take it out of them first ({GruntService.SetupDdfPacks}).");
-        _lib.Backup("before-delete-ddf-copy", _settings.BackupsToKeep);
+        _lib.BackupFiles(new[] { pk.Path, DdfMetaPath(pk.Path) }, "before-delete-ddf-copy", _settings.BackupsToKeep);
         File.Delete(pk.Path);
         try { File.Delete(DdfMetaPath(pk.Path)); } catch { }
         DdfForget();

@@ -673,6 +673,79 @@ public sealed class RevoiceService
         return rep;
     }
 
+    /// <summary>
+    /// Copy each exported line's chosen take as &lt;file&gt;.wav + &lt;file&gt;.lip into the WAV + LIP folder, at the same
+    /// Sound\Voice\&lt;plugin&gt;\&lt;voice type&gt; paths as the .fuz export (files already there are replaced). The same
+    /// lines as Export .fuz: not excluded, not gone, with a take, speaker not skipped.
+    /// </summary>
+    public async Task<RevoiceExportReport> ExportWavLipAsync(RevoiceProject p, IProgress<GenerationProgress>? progress, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(p.WavLipFolder)) throw new InvalidOperationException("Set the WAV + LIP folder first (Setup).");
+        var rep = new RevoiceExportReport();
+        var lines = ExportLines(p);
+        var root = _lib.RevoiceFolder(p.Id);
+        int done = 0;
+        foreach (var line in lines)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var t = line.SelectedTake!;
+                var rel = Path.ChangeExtension(line.RelativePath, null);
+                var target = Path.Combine(p.WavLipFolder, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                var wav = Path.Combine(root, t.WavPath);
+                var lip = Path.Combine(root, t.LipPath);
+                if (!File.Exists(wav)) throw new FileNotFoundException("The take's WAV file is missing.", wav);
+                if (!File.Exists(lip)) throw new FileNotFoundException("The take's LIP file is missing.", lip);
+                await CopyAsync(wav, target + ".wav", ct);
+                await CopyAsync(lip, target + ".lip", ct);
+                rep.Written++;
+                var folder = Path.GetDirectoryName(rel)!;
+                rep.Folders[folder] = rep.Folders.TryGetValue(folder, out var n) ? n + 1 : 1;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { rep.Failed++; rep.Errors.Add($"{line.FileStem}: {FriendlyError.From(ex)}"); }
+            finally { progress?.Report(new GenerationProgress(++done, lines.Count, rep.Failed, line.FileStem, null)); }
+        }
+        return rep;
+
+        static async Task CopyAsync(string from, string to, CancellationToken ct)
+        {
+            await using var src = File.OpenRead(from);
+            await using var dst = File.Create(to);
+            await src.CopyToAsync(dst, ct);
+        }
+    }
+
+    /// <summary>
+    /// Delete every take except the one in use (and takes marked kept) with its files, for the given lines or all
+    /// lines (null). Returns how many takes went. Does not save the project.
+    /// </summary>
+    public int PurgeUnusedTakes(RevoiceProject p, IEnumerable<string>? lineIds = null)
+    {
+        var only = lineIds?.ToHashSet();
+        var root = Path.GetFullPath(_lib.RevoiceFolder(p.Id));
+        int n = 0;
+        foreach (var line in p.Lines.Where(l => only == null || only.Contains(l.LineId)))
+            foreach (var t in line.Takes.Where(t => t.Id != line.SelectedTakeId && !t.Kept && !t.VariantPending).ToList())
+            {
+                foreach (var rel in new[] { t.WavPath, t.LipPath })
+                    try { if (!string.IsNullOrEmpty(rel)) File.Delete(Path.Combine(root, rel)); } catch { }
+                // The take's own folder (takes\<line>\<slot>) goes too once it is empty.
+                try
+                {
+                    var dir = string.IsNullOrEmpty(t.WavPath) ? null : Path.GetDirectoryName(Path.GetFullPath(Path.Combine(root, t.WavPath)));
+                    if (dir != null && dir.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                        Directory.Delete(dir);
+                }
+                catch { }
+                line.Takes.Remove(t);
+                n++;
+            }
+        return n;
+    }
+
     // ---------------------------------------------------------------- new voice type pack
 
     public string PluginName(RevoiceProject p) =>

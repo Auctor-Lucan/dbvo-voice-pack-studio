@@ -1,0 +1,34 @@
+- Simple to update from earlier version. Your settings and projects are kept, because the app stores them in the DBVO Studio Library and in "LocalAppData\DBVOStudio", not in the DBVO.exe program folder. So:
+1. Close DBVO Studio if you have it open.
+2. Go to the folder where you have the DBVO Studio.exe. Replace all the files that folder.
+3. Start DBVO Studio.exe.
+--------------------------------------------------------------
+Version 13.0.0 (changes since 12.4.12)
+
+MUCH FASTER
+- Generating voice lines starts within seconds. Before, the app backed up your whole library first, which could take a minute or two on a big library.
+- Importing a mod and deleting things is just as quick now. Only what you change gets backed up, not everything.
+- The first start after an update is no longer slow.
+- Exporting starts faster too.
+
+GOING THROUGH A MOD'S LINES
+- Broken and too long lines can now be approved or voiced like any other line. Before, approving one could quietly leave it out of the voice pack. If that happened to you, approve the line again.
+- Lines you've decided on now say Approved or Silent instead of staying flagged.
+- You get a warning before voicing a line that is too long or would read out a code like <Alias=...>.
+- The app remembers where you were in a list when you come back to it.
+
+DBVO FIX PLUGINS
+- Your fix plugins can keep the names you released them under. The app asks once and remembers it for every voice pack. You can rename them later too.
+- Before a fix plugin you made yourself gets replaced, the app shows what would be lost and lets you keep it. Replaced fix plugins are always backed up first.
+
+VOICE LINES
+- When a mod update changes a line, your tags like [Curious] now carry over to the new line by themselves.
+
+NPC REVOICE TOOL
+- You can now export plain WAV + LIP files as well as .fuz.
+- A new button deletes the takes you don't use, to save space. It asks first.
+
+PLAYER GRUNTS TOOL
+- Smart Player Voice System lines can be set to play without mouth movement, for inner thoughts and narration.
+- Grunts now get subtitles too.
+- A new take no longer keeps the old trim, which could cut it off.

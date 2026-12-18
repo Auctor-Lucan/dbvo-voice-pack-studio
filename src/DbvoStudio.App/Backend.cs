@@ -116,19 +116,26 @@ public sealed partial class Backend
     /// </summary>
     private void RepairIterationSpaces() => _ = Task.Run(async () =>
     {
+        // Once a run finds nothing left to repair, later starts skip it: it read every mod file at each start.
+        if (_settings.IterationSpacesChecked) return;
         await _gate.WaitAsync();
         try
         {
-            bool backedUp = false;
+            bool backedUp = false, failed = false;
             foreach (var mod in _lib.LoadMods())
             {
                 var copy = JsonSerializer.Deserialize<Mod>(JsonSerializer.Serialize(mod, Library.Json), Library.Json)!;
-                int n = IterationSpaces.Repair(copy);
+                int n;
+                try { n = IterationSpaces.Repair(copy); } catch (Exception ex) { failed = true; App.Log($"Iteration space repair of \"{copy.Name}\" failed: {ex.Message}"); continue; }
                 if (n == 0) continue;
-                if (!backedUp) { _lib.Backup("before-iteration-space-repair", _settings.BackupsToKeep); backedUp = true; }
+                // Only the mod being repaired is backed up (a whole-library backup took minutes).
+                _lib.BackupFiles(new[] { Path.Combine(_lib.ModFolder(copy.Id), "mod.json") }, "before-iteration-space-repair-" + copy.Name, _settings.BackupsToKeep);
+                backedUp = true;
                 _lib.Save(copy);
                 App.Log($"Iterations: {n} iteration(s) of \"{copy.Name}\" got the topic text's double spaces back.");
             }
+            // Only a clean pass that repaired nothing marks it done; after a repair the next start checks once more.
+            if (!failed && !backedUp) { _settings.IterationSpacesChecked = true; _lib.Save(_settings); }
         }
         catch (Exception ex) { App.Log("Iteration space repair failed: " + ex.Message); }
         finally { _gate.Release(); }
@@ -295,7 +302,7 @@ public sealed partial class Backend
                     if (added > 0) users.Add($"{added} line(s) added on its Variants page (remove them there)");
                     if (users.Count > 0)
                         throw new InvalidOperationException($"This voice pack is used by {string.Join(", ", users.Take(6))}{(users.Count > 6 ? $" and {users.Count - 6} more" : "")}. Delete those first, or keep the voice pack.");
-                    _lib.Backup("before-delete-voice-pack", _settings.BackupsToKeep);
+                    _lib.BackupFiles(new[] { Path.Combine(_lib.Root, "voicepacks", vid + ".json") }, "before-delete-voice-pack", _settings.BackupsToKeep);
                     _lib.DeleteVoicePack(vid);
                     return State();
                 });
@@ -335,7 +342,7 @@ public sealed partial class Backend
                             var vals = it.GetProperty("v").EnumerateArray().Select(x => (x.GetString() ?? "").Trim()).Where(x => x.Length > 0);
                             var list = add ? line.Variants.Concat(vals) : vals;
                             line.Variants = list.Distinct(StringComparer.Ordinal).ToList();
-                            line.Reviewed = true;
+                            line.Reviewed = !line.IsFlagged;
                         }
                     if (p.TryGetProperty("aliasValues", out var av) && av.ValueKind == JsonValueKind.Object)
                         foreach (var kv in av.EnumerateObject())
@@ -359,7 +366,7 @@ public sealed partial class Backend
                 return await Locked(() =>
                 {
                     if (_jobCts != null) throw new InvalidOperationException("A task is running (see the bar at the top). Wait for it to finish, or press Cancel there, before deleting a mod.");
-                    _lib.Backup("before-delete-mod", _settings.BackupsToKeep);
+                    _lib.BackupFiles(_lib.JsonFilesIn(_lib.ModFolder(S(p, "id"))), "before-delete-mod", _settings.BackupsToKeep);
                     Directory.Delete(_lib.ModFolder(S(p, "id")), true);
                     return State();
                 });
@@ -369,7 +376,7 @@ public sealed partial class Backend
                 {
                     var mod = LoadMod(S(p, "id"));
                     var pl = mod.Plugins.FirstOrDefault(x => x.FileName == S(p, "plugin")) ?? throw new InvalidOperationException("Plugin not found.");
-                    _lib.Backup("before-delete-plugin-" + pl.FileName, _settings.BackupsToKeep);
+                    _lib.BackupFiles(new[] { Path.Combine(_lib.ModFolder(mod.Id), "mod.json") }, "before-delete-plugin-" + pl.FileName, _settings.BackupsToKeep);
                     mod.Plugins.Remove(pl);
                     try { if (File.Exists(pl.StoredFile) && pl.StoredFile.StartsWith(_lib.Root, StringComparison.OrdinalIgnoreCase)) File.Delete(pl.StoredFile); } catch { }
                     _lib.Save(mod);
@@ -540,7 +547,7 @@ public sealed partial class Backend
                 return await Locked(() =>
                 {
                     if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Press Cancel there first.");
-                    _lib.Backup("before-delete-patch", _settings.BackupsToKeep);
+                    _lib.BackupFiles(_lib.JsonFilesIn(_lib.PatchFolder(S(p, "id"))), "before-delete-patch", _settings.BackupsToKeep);
                     // Into Deleted patches with its audio (Restore brings it back; erased after 30 days or when emptied).
                     var gone = _lib.LoadPatch(S(p, "id"));
                     var vpName = gone == null ? "" : _lib.LoadVoicePacks().FirstOrDefault(v => v.Id == gone.VoicePackId)?.Name ?? "";
@@ -581,7 +588,7 @@ public sealed partial class Backend
                     int removed = B(p, "removeStale") ? svc.RemoveStaleExports(patch, voice, _lib.LoadMods()) : 0;
                     var rep = svc.ExportWavLip(patch, voice);
                     // "WAV + LIP only": the DBVO Fix plugins and topic file in those folders are left as they are.
-                    var files = B(p, "audioOnly") ? new List<string>() : WriteFixAndTopics(patch, B(p, "keepFix"));
+                    var files = B(p, "audioOnly") ? new List<string>() : WriteFixAndTopics(patch, B(p, "keepFix"), KeepFiles(p));
                     return new { rep.Written, rep.Skipped, rep.Failed, rep.Errors, files, removed };
                 });
             case "patch.buildFuz": return StartFuz(p);
@@ -594,6 +601,8 @@ public sealed partial class Backend
                     return sv.StaleExportReasons(patch, LoadVoice(patch.VoicePackId), _lib.LoadMods()).Select(x => new { path = x.Path, why = x.Why }).ToList();
                 });
             case "patch.writeFixPlugins": return await Locked(() => WritePatchFixPlugins(p));
+            case "fix.check": return await Locked(() => FixCheck(p));
+            case "fix.setName": return await Locked(() => SetFixName(p));
             case "patch.fixConflicts": return await Locked(() => FixConflicts(LoadPatch(S(p, "id"))));
             case "mod.fixConflicts": return await Locked(() => Phase1Service.ExistingFixPlugins(LoadMod(S(p, "id")), S(p, "folder")));
             case "patch.checks": return Checks(S(p, "id"));
@@ -934,7 +943,7 @@ public sealed partial class Backend
 
     private static object PluginDto(Phase1Service svc, Mod m, ModPlugin p, bool withLines) => new
     {
-        p.FileName, p.FixFileName, p.Masters, p.Localized, p.Notices, p.ImportedUtc, p.FixPrefix, p.IsTopicFile, p.ImportedFixPlugin,
+        p.FileName, p.FixFileName, p.FixName, p.StudioFixFileName, p.Masters, p.Localized, p.Notices, p.ImportedUtc, p.FixPrefix, p.IsTopicFile, p.ImportedFixPlugin,
         fixUndo = p.Lines.Any(l => l.FixImport != null),
         missingMasters = withLines && !p.IsTopicFile ? SafeMissing(svc, m, p) : new List<MissingMaster>(),
         needsFix = p.NeedsFixPlugin,
@@ -1007,7 +1016,9 @@ public sealed partial class Backend
         var mod = LoadMod(S(p, "id"));
         var paths = Paths(p, "paths").Where(f => new[] { ".esp", ".esm", ".esl", ".txt" }.Contains(Path.GetExtension(f).ToLowerInvariant())).ToList();
         if (paths.Count == 0) throw new InvalidOperationException("Choose .esp, .esm or .esl plugins, or topic .txt files.");
-        if (!B(p, "noBackup")) _lib.Backup("before-import-" + mod.Name, _settings.BackupsToKeep);
+        // An import changes only this mod, so only its own file is backed up: seconds, where a whole-library backup
+        // takes minutes on a big library.
+        if (!B(p, "noBackup")) _lib.BackupFiles(new[] { Path.Combine(_lib.ModFolder(mod.Id), "mod.json") }, "before-import-" + mod.Name, _settings.BackupsToKeep);
         var svc = new Phase1Service(_lib, Runtime());
         var reports = new List<object>();
         foreach (var f in paths)
@@ -1028,7 +1039,6 @@ public sealed partial class Backend
             case "setFinal": Phase1Service.SetFinal(line, S(p, "value")); break;
             case "accept": Phase1Service.AcceptSuggestion(line); break;
             case "revert": Phase1Service.RevertToOriginal(line); break;
-            case "review": line.Reviewed = true; break;
             case "proofread":
                 // Proofread lines: the text as the user left it (an edit goes into the DBVO Fix plugin like any edit).
                 if (p.TryGetProperty("text", out var pt) && pt.ValueKind == JsonValueKind.String && pt.GetString()!.Trim() != (line.Final ?? line.Original).Trim())
@@ -1036,25 +1046,21 @@ public sealed partial class Backend
                 line.Proofread = true;
                 break;
             case "unproofread": line.Proofread = false; break;
-            case "exclude": line.Excluded = B(p, "value"); line.Reviewed = true; break;
+            case "exclude": line.Excluded = B(p, "value"); line.Reviewed = line.Excluded || !line.IsFlagged; break;
             case "includeHidden": line.IncludeAnyway = B(p, "value"); break;
             case "variants":
                 line.Variants = Strings(p, "value").Select(v => v.Trim()).Where(v => v.Length > 0).ToList();
-                line.Reviewed = true;
+                line.Reviewed = !line.IsFlagged;
                 break;
             case "keepPrevious":
                 if (line.PreviousFinal != null) Phase1Service.SetFinal(line, line.PreviousFinal);
                 line.Status = Phase1Status.Active;
                 break;
             case "acceptChange": line.Status = Phase1Status.Active; line.Reviewed = true; break;
-            case "voice": line.VoiceApproved = NB(p, "value"); line.Reviewed = true; if (line.VoiceApproved == true) line.IncludeAnyway = true; break;
-            case "fix": line.FixApproved = NB(p, "value"); line.Reviewed = true; break;
+            case "voice": Phase1Service.SetVoice(line, NB(p, "value")); break;
+            case "fix": line.FixApproved = NB(p, "value"); if (!line.IsFlagged) line.Reviewed = true; break;
             case "approve":
-                // Confirm both outputs as they stand now (a stage direction needs "value": voice it or not).
-                bool voiceNow = line.Voiced, fixNow = line.NeedsOverride;
-                line.VoiceApproved ??= line.IsStageDirection ? B(p, "value") : voiceNow;
-                line.FixApproved ??= fixNow;
-                line.Reviewed = true;
+                Phase1Service.Approve(line, B(p, "value"));
                 break;
             default: throw new InvalidOperationException("Unknown line action.");
         }
@@ -1096,18 +1102,13 @@ public sealed partial class Backend
             {
                 case "accept": Phase1Service.AcceptSuggestion(line); break;
                 case "revert": Phase1Service.RevertToOriginal(line); break;
-                case "review": line.Reviewed = true; break;
                 case "exclude": line.Excluded = true; line.Reviewed = true; break;
-                case "include": line.Excluded = false; break;
-                case "voiceOn": line.VoiceApproved = true; line.Reviewed = true; line.IncludeAnyway = true; break;
-                case "voiceOff": line.VoiceApproved = false; line.Reviewed = true; break;
-                case "fixOn": line.FixApproved = true; line.Reviewed = true; break;
-                case "fixOff": line.FixApproved = false; line.Reviewed = true; break;
-                case "approve":
-                    line.VoiceApproved ??= line.IsStageDirection ? false : line.Voiced;
-                    line.FixApproved ??= line.NeedsOverride;
-                    line.Reviewed = true;
-                    break;
+                case "include": line.Excluded = false; if (line.IsFlagged) line.Reviewed = false; break;
+                case "voiceOn": Phase1Service.SetVoice(line, true); break;
+                case "voiceOff": Phase1Service.SetVoice(line, false); break;
+                case "fixOn": line.FixApproved = true; if (!line.IsFlagged) line.Reviewed = true; break;
+                case "fixOff": line.FixApproved = false; if (!line.IsFlagged) line.Reviewed = true; break;
+                case "approve": Phase1Service.Approve(line); break;
             }
         }
         _lib.Save(mod);
@@ -1121,7 +1122,7 @@ public sealed partial class Backend
         var folders = Strings(p, "fixFolders");
         var topicFolder = S(p, "topicFolder");
         if (string.IsNullOrWhiteSpace(topicFolder)) topicFolder = folders.FirstOrDefault() ?? throw new InvalidOperationException("Choose a folder.");
-        var written = mod.Plugins.SelectMany(pl => svc.WriteOutputs(mod, pl, folders, topicFolder, B(p, "keepFix"))).ToList();
+        var written = mod.Plugins.SelectMany(pl => svc.WriteOutputs(mod, pl, folders, topicFolder, B(p, "keepFix"), keepFiles: KeepFiles(p))).ToList();
         return written;
     }
 
@@ -1396,9 +1397,10 @@ public sealed partial class Backend
                 LiveStart(patch.Id, () => _lib.Save(patch));
                 var voice = LoadVoice(patch.VoicePackId);
                 var lines = SelectLines(patch, p);
-                // A few new takes overwrite nothing, so they start at once; a backup (zip of the library) only before batches.
+                // A few new takes overwrite nothing, so they start at once; before batches a backup of this patch's file
+                // (generating changes nothing else; a whole-library zip took minutes on a big library).
                 Emit("progress", new { kind = "generate", done = 0, total = lines.Count, failed = 0, current = (string?)null, message = (string?)null });
-                if (lines.Count > 5) _lib.Backup("before-generate-" + patch.Name, _settings.BackupsToKeep, routine: true);
+                if (lines.Count > 5) _lib.BackupPatch(patch.Id, "before-generate-" + patch.Name, _settings.BackupsToKeep);
                 var svc = new Phase2Service(_lib, Runtime());
                 var progress = new DirectProgress<GenerationProgress>(g => Emit("progress", new { kind = "generate", g.Done, g.Total, g.Failed, g.Current, g.Message }));
                 Emit("progress", new { kind = "generate", done = 0, total = lines.Count, failed = 0, current = (string?)null, message = (string?)null });
@@ -1458,6 +1460,7 @@ public sealed partial class Backend
         var id = S(p, "id");
         var custom = S(p, "customFolder");
         var keepFix = B(p, "keepFix");
+        var keepFiles = KeepFiles(p);
         var removeStale = B(p, "removeStale");
         var approved = p.TryGetProperty("stalePaths", out var sp) && sp.ValueKind == JsonValueKind.Array
             ? new HashSet<string>(Strings(p, "stalePaths"), StringComparer.OrdinalIgnoreCase) : null;
@@ -1475,7 +1478,7 @@ public sealed partial class Backend
                 int removed = 0;
                 try
                 {
-                    files = string.IsNullOrWhiteSpace(custom) ? WriteFixAndTopics(patch, keepFix) : new List<string>();
+                    files = string.IsNullOrWhiteSpace(custom) ? WriteFixAndTopics(patch, keepFix, keepFiles) : new List<string>();
                     if (removeStale && string.IsNullOrWhiteSpace(custom)) { svc.KeepFiles = SharedFolderFiles(patch, voice, PatchModNames(patch)); removed = svc.RemoveStaleExports(patch, voice, _lib.LoadMods(), null, approved); _lib.Save(patch); }
                 }
                 finally { _gate.Release(); }
@@ -1502,14 +1505,59 @@ public sealed partial class Backend
     }
 
     /// <summary>Write each mod's DBVO Fix plugin (when needed) to the WAV+LIP folder and the mod's final folder.</summary>
-    private object WritePatchFixPlugins(JsonElement p) => WriteFixAndTopics(LoadPatch(S(p, "id")), B(p, "keepFix"));
+    private object WritePatchFixPlugins(JsonElement p) => WriteFixAndTopics(LoadPatch(S(p, "id")), B(p, "keepFix"), KeepFiles(p));
+
+    /// <summary>Fix plugins the user chose to leave as they are in this export (full paths).</summary>
+    private static HashSet<string> KeepFiles(JsonElement p) =>
+        (p.TryGetProperty("keepFiles", out var k) && k.ValueKind == JsonValueKind.Array ? Strings(p, "keepFiles") : new List<string>())
+            .Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Before fix plugins are written: plugins whose earlier fix has another name (asked once, see ModPlugin.FixName), and files
+    /// made by hand that change lines the new ones wouldn't. For a patch (id) or a mod and a folder (modId, folder).
+    /// </summary>
+    private object FixCheck(JsonElement p)
+    {
+        var patch = S(p, "id").Length > 0 ? LoadPatch(S(p, "id")) : null;
+        var mods = patch != null ? PatchMods(patch) : new List<Mod> { LoadMod(S(p, "modId")) };
+        var voice = patch != null ? LoadVoice(patch.VoicePackId) : null;
+        var ask = new List<object>(); var lost = new List<object>();
+        foreach (var m in mods)
+        {
+            var final = patch == null ? S(p, "folder") : string.IsNullOrWhiteSpace(patch.FinalRoot) ? "" : Core.Fomod.FomodService.ModContentFolder(patch, voice!, m);
+            var look = new[] { patch?.FixFolder ?? "", patch?.WavLipFolder ?? "", final };
+            foreach (var pl in m.Plugins.Where(x => x.NeedsFixPlugin))
+            {
+                if (pl.FixName == null && FixNames.Find(m, pl, look) is { Count: > 0 } c)
+                    ask.Add(new { modId = m.Id, mod = m.Name, plugin = pl.FileName, studioName = pl.StudioFixFileName, candidates = c.Select(x => new { x.Name, x.Lines, modified = x.ModifiedUtc, x.Paths }).ToList() });
+                // the DBVO Fix folder's copy is always replaced; the final folder's only with Overwrite on
+                foreach (var f in new[] { patch?.FixFolder ?? "", patch is { OverwriteFix: false } ? "" : final }.Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+                    if (FixNames.Loss(pl, Path.Combine(f, pl.FixFileName)) is { } l) lost.Add(new { path = l.Path, plugin = pl.FileName, count = l.Texts.Count, texts = l.Texts.Take(12).ToList() });
+            }
+        }
+        return new { ask, lost };
+    }
+
+    /// <summary>The mods of one patch, without reading the whole library.</summary>
+    private List<Mod> PatchMods(DbvoPatch patch) => patch.ModIds.Distinct().Select(i => _lib.LoadMod(i)).OfType<Mod>().ToList();
+
+    private object SetFixName(JsonElement p)
+    {
+        var mod = LoadMod(S(p, "modId"));
+        var pl = mod.Plugins.First(x => x.FileName == S(p, "plugin"));
+        var name = S(p, "name").Trim();
+        if (FixNames.Problem(mod, pl, name) is { } bad) throw new InvalidOperationException(bad);
+        pl.FixName = name;
+        _lib.Save(mod);
+        return ModDto(mod);
+    }
 
     /// <summary>DBVO Fix plugins already in the patch's final folder(s) that an export would replace (Overwrite on), with their dates.</summary>
     private List<object> FixConflicts(DbvoPatch patch)
     {
         if (!patch.OverwriteFix || string.IsNullOrWhiteSpace(patch.FinalRoot)) return new();
         var voice = LoadVoice(patch.VoicePackId);
-        return _lib.LoadMods().Where(m => patch.ModIds.Contains(m.Id))
+        return PatchMods(patch)
             .SelectMany(m => Phase1Service.ExistingFixPlugins(m, Core.Fomod.FomodService.ModContentFolder(patch, voice, m))).Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(f => (object)new { path = f, modified = File.GetLastWriteTimeUtc(f) }).ToList();
     }
@@ -1518,7 +1566,7 @@ public sealed partial class Backend
     /// Write each mod's DBVO Fix plugin (when needed) and topic file to the patch's WAV + LIP folder and its
     /// final mod folder. Runs automatically with "Copy WAV + LIP" and "Build .fuz".
     /// </summary>
-    private List<string> WriteFixAndTopics(DbvoPatch patch, bool keepExistingFinalFix = false)
+    private List<string> WriteFixAndTopics(DbvoPatch patch, bool keepExistingFinalFix = false, ISet<string>? keepFiles = null)
     {
         var svc1 = new Phase1Service(_lib, Runtime());
         var voice = LoadVoice(patch.VoicePackId);
@@ -1532,13 +1580,13 @@ public sealed partial class Backend
             foreach (var pl in mod.Plugins)
             {
                 if (!string.IsNullOrWhiteSpace(patch.FixFolder))
-                    written.AddRange(svc1.WriteOutputs(mod, pl, new[] { patch.FixFolder }, patch.FixFolder, removeStaleFix: true));
+                    written.AddRange(svc1.WriteOutputs(mod, pl, new[] { patch.FixFolder }, patch.FixFolder, removeStaleFix: true, keepFiles: keepFiles));
                 if (!string.IsNullOrWhiteSpace(patch.FinalRoot))
                 {
                     var final = Core.Fomod.FomodService.ModContentFolder(patch, voice, mod);
                     if (!final.Equals(patch.FixFolder, StringComparison.OrdinalIgnoreCase))
                         // Overwrite off: plugins already there stay. On: replaced, unless you chose to keep them when asked.
-                        written.AddRange(svc1.WriteOutputs(mod, pl, new[] { final }, final, keepExistingFinalFix || !patch.OverwriteFix, removeStaleFix: true));
+                        written.AddRange(svc1.WriteOutputs(mod, pl, new[] { final }, final, keepExistingFinalFix || !patch.OverwriteFix, removeStaleFix: true, keepFiles: keepFiles));
                 }
             }
         }

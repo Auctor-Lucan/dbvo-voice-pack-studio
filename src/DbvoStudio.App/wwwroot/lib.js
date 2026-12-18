@@ -953,6 +953,60 @@ export async function askFixOverwrite(items) {
   return v == null ? null : v === 'overwrite';
 }
 
+/**
+ * Pick the file name of a DBVO Fix plugin: names found in the folders, the app's own, or one typed in.
+ * Returns the row element and value(), the name picked.
+ */
+function fixNameRow(x, current) {
+  const key = 'fixname-' + Math.random().toString(36).slice(2);
+  const own = h('input', { type: 'text', value: current || x.studioName, spellcheck: false, style: { flex: 1 } });
+  const opt = (value, label, sub, checked) => { const r = h('input', { type: 'radio', name: key, value, checked }); return h('label.row', { style: { gap: '8px' } }, r, h('span', label), sub ? h('span.faint', sub) : null); };
+  const cands = (x.candidates || []).filter((c) => c.name !== current);
+  const typed = opt('*', 'Another name:', null, false);
+  own.addEventListener('focus', () => { typed.querySelector('input').checked = true; });
+  const el = h('div.box.col', { style: { gap: '6px' } }, h('div', h('b', x.mod || ''), x.mod ? ' · ' : '', h('span.mono', x.plugin)),
+    current && current !== x.studioName ? opt(current, h('span', 'Keep ', h('b', current)), 'used now', true) : null,
+    cands.map((c, i) => opt(c.name, h('span', 'Use ', h('b', c.name)), `found in your folders · ${c.lines} line(s) · ${new Date(c.modified).toLocaleDateString()}`, !current && i === 0)),
+    opt(x.studioName, h('span', 'Use the app\u2019s name, ', h('b', x.studioName)), current === x.studioName ? 'used now' : null, current === x.studioName || (!current && !cands.length)),
+    h('div.row', typed, own));
+  return { el, value: () => { const v = el.querySelector(`input[name="${key}"]:checked`).value; const n = v === '*' ? own.value.trim() : v; return n && !/\.esp$/i.test(n) ? n + '.esp' : n; } };
+}
+
+/** Change the file name one plugin's DBVO Fix is written under. Returns the updated mod, or null when cancelled. */
+export async function fixNameDialog(modId, plugin) {
+  const row = fixNameRow({ plugin: plugin.fileName, studioName: plugin.studioFixFileName, candidates: [] }, plugin.fixFileName);
+  const ok = await modal('Name of the DBVO Fix plugin', [row.el,
+    h('div.faint', 'Used for every voice pack from the next export on. Files already in your folders are not renamed or deleted.')],
+  [{ label: 'Cancel', value: false }, { label: 'Save name', primary: true, value: true }]);
+  return ok ? rpc('fix.setName', { modId, plugin: plugin.fileName, name: row.value() }) : null;
+}
+
+/**
+ * Before DBVO Fix plugins are written. An earlier fix plugin with another name: which name to use (asked once per plugin).
+ * A file made by hand that changes lines the new one wouldn't: replace it or leave it. params: { id } of a patch, or { modId, folder }.
+ * Returns { keepFiles } for the export, or null when cancelled.
+ */
+export async function askFixNames(params) {
+  let c = await rpc('fix.check', params);
+  if (c.ask.length) {
+    const rows = c.ask.map((x) => ({ x, ...fixNameRow(x, null) }));
+    const ok = await modal(c.ask.length === 1 ? 'Keep the name of your DBVO Fix plugin?' : 'Keep the names of your DBVO Fix plugins?', [
+      h('div', 'Your folders already have a DBVO Fix plugin for this mod under another name. Use that name, so players who have it don\u2019t end up with two? Your choice is remembered for every voice pack; change it in Phase 1.'),
+      h('div.col', { style: { gap: '8px', maxHeight: '55vh', overflow: 'auto' } }, rows.map((r) => r.el)),
+    ], [{ label: 'Cancel', value: false }, { label: 'Use these names', primary: true, value: true }], { wide: true });
+    if (!ok) return null;
+    for (const r of rows) await rpc('fix.setName', { modId: r.x.modId, plugin: r.x.plugin, name: r.value() });
+    c = await rpc('fix.check', params);
+  }
+  if (!c.lost.length) return { keepFiles: [] };
+  const v = await modal('Your fix plugin changes more lines', [
+    h('div', `${c.lost.length} DBVO Fix plugin(s) not made by this app change lines that the new one leaves as the mod wrote them. Replacing the file undoes those changes in game.`),
+    h('div.col', { style: { gap: '8px', maxHeight: '45vh', overflow: 'auto' } }, c.lost.map((l) => h('div.box', h('div.mono', l.path), h('div', h('b', `${l.count} line(s):`)), l.texts.map((t) => h('div.dim', t)), l.count > l.texts.length ? h('div.faint', `\u2026 ${l.count - l.texts.length} more`) : null))),
+    h('div.faint', 'To keep these changes in the new file, cancel and use Import existing DBVO Fix plugin in Phase 1 first. A replaced file is kept in the library\u2019s backups, under fix plugins.'),
+  ], [{ label: 'Cancel', value: null }, { label: 'Leave these files', value: 'keep' }, { label: 'Replace them', danger: true, value: 'replace' }], { wide: true });
+  return v == null ? null : { keepFiles: v === 'keep' ? c.lost.map((l) => l.path) : [] };
+}
+
 /** Small pop-up menu under an anchor: items [{label, sub, onclick}]. */
 /**
  * Put a menu next to the button it belongs to, always fully on screen: below it, or above it when there is more

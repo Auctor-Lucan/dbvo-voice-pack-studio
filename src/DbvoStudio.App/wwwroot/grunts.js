@@ -573,9 +573,9 @@ export async function gruntProjectView(id) {
     const tries = h('div.gr-tries');
     const triesLbl = h('div.field-label');
     const saveBtn = h('button.btn.primary', {}, '');
-    // Events that take any number of lines (not a part, not a line being redone): every try can become a line of its own.
-    const many = !slot && !line && e.kind !== 'slots';
-    const saveAllBtn = h('button.btn', { title: `Save every try in the list as a line of its own in ${e.label} (throw away the ones you don't want with 🗑 first)` }, '');
+    // Events that take any number of lines (not a part): every try can become a line. Redoing a line, the picked try replaces it.
+    const many = !slot && e.kind !== 'slots';
+    const saveAllBtn = h('button.btn', { title: line ? `The picked try replaces ${line.file}; every other try in the list is added after it as a line of its own (throw away the ones you don't want with 🗑 first)` : `Save every try in the list as a line of its own in ${e.label} (throw away the ones you don't want with 🗑 first)` }, '');
     const audioT = new Audio();
     const paintTries = () => {
       clear(tries);
@@ -596,7 +596,9 @@ export async function gruntProjectView(id) {
       const target = line ? `Replace ${line.file}` : slot ? `Save to ${dr.slotLabel || 'the part'}` : `Save to ${e.label}`;
       saveBtn.textContent = dr.selectedId ? `${target} (try #${dr.tries.findIndex((t) => t.id === dr.selectedId) + 1})` : target;
       saveBtn.disabled = !dr.selectedId;
-      saveAllBtn.textContent = `Save all ${dr.tries.length} tries to ${e.label}`;
+      const others = dr.tries.length - 1;
+      saveAllBtn.textContent = line ? `Save all ${dr.tries.length} (#${dr.tries.findIndex((t) => t.id === dr.selectedId) + 1} replaces ${line.file}, ${others} added)` : `Save all ${dr.tries.length} tries to ${e.label}`;
+      saveAllBtn.disabled = !!line && !dr.selectedId;
       saveAllBtn.style.display = many && dr.tries.length > 1 ? '' : 'none';
     };
     async function generate() {
@@ -621,7 +623,7 @@ export async function gruntProjectView(id) {
     });
     saveAllBtn.addEventListener('click', async () => {
       try {
-        const r = await rpc('grunts.commitAll', { id, ...key, subtitle: sub.value });
+        const r = await rpc('grunts.commitAll', { id, ...key, tryId: dr.selectedId || '', subtitle: sub.value });
         committed = r; d = r.project; byId = evById();
         closeDialogOf(saveAllBtn);
       } catch (err) { fail(err); }
@@ -645,7 +647,7 @@ export async function gruntProjectView(id) {
       h('div.row', discard, h('div.spacer'), saveAllBtn, saveBtn),
     ], [{ label: 'Close (keeps the tries)', value: null }], { wide: true, help: 'text-to-speech-workspace' });
     audioT.pause();
-    if (committed) { toast(line ? 'Line replaced.' : committed.saved ? `${committed.saved} lines saved to ${e.label}.${committed.missing ? ` ${committed.missing} tr${committed.missing === 1 ? 'y was' : 'ies were'} skipped: the audio file was gone.` : ''}` : 'Saved to the event.'); selId = e.id; }
+    if (committed) { toast(line && !committed.saved ? 'Line replaced.' : committed.replaced ? `Line replaced${committed.saved > 1 ? `, ${committed.saved - 1} added after it` : ''}.${committed.missing ? ` ${committed.missing} tr${committed.missing === 1 ? 'y was' : 'ies were'} skipped: the audio file was gone.` : ''}` : committed.saved ? `${committed.saved} lines saved to ${e.label}.${committed.missing ? ` ${committed.missing} tr${committed.missing === 1 ? 'y was' : 'ies were'} skipped: the audio file was gone.` : ''}` : 'Saved to the event.'); selId = e.id; }
     else { try { d = await rpc('grunts.get', { id }); byId = evById(); } catch { /* keep */ } }
     renderAll();
   }
@@ -743,6 +745,10 @@ export async function gruntProjectView(id) {
           const on = all.every((l) => l.reverb);
           return h('button.btn.sm', { title: on ? 'Take the effect off every line of this event (the originals come back)' : `${fxName(P().defaultEffect)} on every line of this event (Setup → Effects picks which effect)`, onclick: () => effectLines(on ? all : all.filter((l) => !l.reverb), on ? '' : P().defaultEffect) }, on ? `${fxShort(P().defaultEffect)} off for all` : `${fxShort(P().defaultEffect)} all lines`);
         })() : null,
+        p.target === 'spvs' && e.kind === 'pool' && e.lines.length && p.audio.format !== 'xwm' ? (() => {
+          const off = e.lines.every((l) => l.lipsOff);
+          return h('button.btn.sm', { title: off ? 'Let the mouth move for every line of this event' : 'Keep the mouth still for every line of this event (inner thoughts, narration). The Lips switch on a line changes just that one.', onclick: () => evAction(e, { lipsOff: !off }) }, off ? 'Lips on for all' : 'Lips off for all');
+        })() : null,
         p.target !== 'ddf' && !isOstim() && e.lines.some((l) => !l.text) ? h('button.btn.sm', { title: p.target === 'ppa' ? "Let Whisper fill in the empty words of this group's lines (used for the optional .lip files)" : 'Let Whisper fill in the empty subtitles of this event', onclick: () => whisperAll(e.id) }, p.target === 'ppa' ? 'Whisper the words' : 'Whisper subtitles') : null,
         h('div.spacer'),
         h('button.act-btn' + (e.skipped ? '.on.bad' : ''), { title: e.skipped ? 'Skipped (left out of the export) - click to include' : 'Skip: leave this event out of the export', onclick: () => evAction(e, { skipped: !e.skipped }) }, icon('ban')),
@@ -758,7 +764,7 @@ export async function gruntProjectView(id) {
     const p = P();
     const showName = p.target === 'spvs' && e.kind === 'pool';
     // DDF lines show the pack's text in their slot row instead (it is the subtitle).
-    const showText = p.target !== 'ddf' && p.target !== 'ostim' && ((p.target === 'spvs' && e.kind === 'pool' && e.folder.indexOf('_Vanilla') !== 0) || (p.target === 'ppa' && e.spoken) || l.origin === 'generated');
+    const showText = p.target !== 'ddf' && p.target !== 'ostim' && ((p.target === 'spvs' && e.kind === 'pool') || (p.target === 'ppa' && e.spoken) || l.origin === 'generated');
     const nn = String(i + 1).padStart(e.lines.length >= 100 ? 3 : 2, '0');
     const outName = e.kind === 'slots' ? '' : {
       pcht: () => nn + '.wav',
@@ -769,8 +775,17 @@ export async function gruntProjectView(id) {
     }[p.target]();
     const name = showName ? h('input.gr-fname', { type: 'text', value: l.fileName, placeholder: outName, title: 'File name to export as (no extension). Empty: numbered.' }) : null;
     if (name) name.addEventListener('change', () => line(e, l, { fileName: name.value.trim() }));
-    const text = showText ? h('input.gr-text', { type: 'text', value: l.text, placeholder: p.target === 'ppa' ? 'The words (optional)' : 'Subtitle (optional)', title: p.target === 'ppa' ? 'Kept with the line; the optional .lip file is made from it' : 'Written to a .toml subtitle file next to the audio' }) : null;
+    const text = showText ? h('input.gr-text', { type: 'text', value: l.text, placeholder: p.target === 'ppa' ? 'The words (optional)' : 'Subtitle (optional)', title: p.target === 'ppa' ? 'Kept with the line; the optional .lip file is made from it' : p.target === 'spvs' && e.vanilla ? 'Written to a .toml subtitle file next to the audio. SPVS shows it when this sound is set to Script-based in its MCM.' : 'Written to a .toml subtitle file next to the audio' }) : null;
     if (text) text.addEventListener('change', () => line(e, l, { text: text.value }));
+    // SPVS moves the mouth for .wav and .fuz lines, never for .xwm: Lips off writes this line as .xwm.
+    const allXwm = p.target === 'spvs' && p.audio.format === 'xwm';
+    const lips = showName ? h('button.gr-rv.gr-lips' + (l.lipsOff || allXwm ? '' : '.on'), {
+      'data-key': 'llips:' + l.id, disabled: allXwm,
+      title: allXwm ? 'The export format is XWM, which SPVS always plays with a still mouth. Pick WAV or FUZ in Setup & export → Audio to choose per line.'
+        : (l.lipsOff ? 'Lips off: the mouth stays still while this line plays (inner thoughts, narration). Exported as .xwm. Click to let the mouth move.' : 'Lips on: the mouth moves while this line plays. Click to keep it still (inner thoughts, narration).')
+          + (e.vanilla ? ' Set this sound to Script-based in the SPVS MCM: with Vanilla-based, WAV lines never move the mouth.' : ''),
+      onclick: () => line(e, l, { lipsOff: !l.lipsOff }),
+    }, h('i'), 'Lips') : null;
     const meta = `${fmtSec(l.durationSeconds)}${l.channels > 1 ? ' · stereo' : ''}${l.sampleRate && l.sampleRate !== 44100 ? ' · ' + (l.sampleRate / 1000) + ' kHz' : ''}${l.origin === 'import' ? '' : ' · ' + l.origin}`;
     return h('div.gr-line' + (l.exists ? '' : '.missing'),
       h('div.row', { style: { gap: '6px', flexWrap: 'nowrap' } },
@@ -789,7 +804,7 @@ export async function gruntProjectView(id) {
         e.kind === 'pool' ? h('button.icon-btn', { title: 'Move down', disabled: i === e.lines.length - 1, onclick: () => line(e, l, { to: i + 1 }) }, '↓') : null,
         h('button.icon-btn', { 'data-key': 'lmore:' + l.id, title: 'More: replace the file, move to another event, open its folder' , onclick: (ev) => lineMenu(ev.currentTarget, e, l) }, '⋯'),
         h('button.icon-btn', { 'data-key': 'lx:' + l.id, title: "Remove this line. A file you imported stays on disk; the project's own recording or take is deleted, and that can't be undone.", onclick: () => line(e, l, { remove: true }) }, '×')),
-      name || text || l.lufs != null || hasTrim(l) ? h('div.row', { style: { gap: '6px', paddingLeft: '26px', flexWrap: 'nowrap' } }, name, text, text ? null : h('div.spacer'),
+      name || text || l.lufs != null || hasTrim(l) ? h('div.row' + (lips ? '.gr-line2' : ''), { style: { gap: '6px', paddingLeft: '26px', flexWrap: lips ? 'wrap' : 'nowrap' } }, name, text, text ? null : h('div.spacer'), lips,
         hasTrim(l) ? h('span.badge.b-skip', { title: `Trimmed ${l.trimStart.toFixed(2)} s – ${l.trimEnd ? l.trimEnd.toFixed(2) + ' s' : 'end'}${l.fadeInMs ? `, fade in ${l.fadeInMs} ms` : ''}${l.fadeOutMs ? `, fade out ${l.fadeOutMs} ms` : ''} (when listening and exporting; the file isn't changed)` }, '✂') : null,
         lufsTag(l)) : null);
   }
@@ -1372,7 +1387,7 @@ export async function gruntProjectView(id) {
       h('div.grow', h('b', x.name), ' ', origin(x), x.template ? null : h('span.badge.b-toolong', { style: { marginLeft: '6px' }, title: 'No NPC voice file with [VOICE_TYPE] paths was found for this pack, so NPC voices need your own copy of it' }, 'no NPC voice file'),
         h('div.mono.faint.ellipsis', { title: x.path }, `${x.id} · ${x.lines} lines, ${x.pairs} pairs${x.copiedFrom ? ' · copy of ' + x.copiedFrom : ''}${x.usedBy.length ? ' · also in ' + x.usedBy.join(', ') : ''}`)),
       x.origin !== 'copy' ? h('button.btn.sm', { title: "Make your own editable copy of this pack (the original isn't changed)", onclick: () => ddfMakeCopy(x) }, 'Make my own copy…') : null,
-      x.origin === 'copy' ? h('button.btn.sm.ghost.danger', { title: x.usedBy.length || x.picked ? 'Take it out of every project that voices it first' : 'Delete this copy (a backup of the library is made first)', disabled: x.usedBy.length > 0 || x.picked, onclick: () => ddfDeleteCopy(x) }, 'Delete copy') : null,
+      x.origin === 'copy' ? h('button.btn.sm.ghost.danger', { title: x.usedBy.length || x.picked ? 'Take it out of every project that voices it first' : 'Delete this copy (a backup of the copy is made first)', disabled: x.usedBy.length > 0 || x.picked, onclick: () => ddfDeleteCopy(x) }, 'Delete copy') : null,
       x.origin === 'library' ? h('button.btn.sm.ghost', { title: "Take this pack out of DBVO Studio's library (the installed mod isn't touched)", onclick: () => ddfRemovePack(x) }, 'Remove') : null));
     const missing = (K.missing || []).map((mid) => h('div.gr-custom-row', h('div.grow', h('b', mid), ' ', h('span.badge.b-broken', 'not found'), h('div.faint', 'Picked, but not in the DDF packs folder, not added and not one of your copies. Its lines stay in the project.')),
       h('button.btn.sm', { title: 'Take it out of this project', onclick: () => saveProject({ ddf: { packs: dd.packs.filter((x) => x !== mid) } }) }, 'Take out')));
@@ -1440,7 +1455,7 @@ export async function gruntProjectView(id) {
     } catch { /* shown */ }
   }
   async function ddfDeleteCopy(x) {
-    if (!(await confirmBox('Delete your copy?', `Deletes "${x.name}" (${x.id}) with every change you made to its lines. A backup of the library is made first (Global Settings → backups); Undo can't bring it back. Exports that wrote it keep their files until you export again.`, 'Delete', true))) return;
+    if (!(await confirmBox('Delete your copy?', `Deletes "${x.name}" (${x.id}) with every change you made to its lines. A backup of the copy is made first (Global Settings → backups); Undo can't bring it back. Exports that wrote it keep their files until you export again.`, 'Delete', true))) return;
     try { await call('grunts.ddfDeleteCopy', { packId: x.id }); renderAll(); } catch { /* shown */ }
   }
   async function ddfEdit(e, o) {

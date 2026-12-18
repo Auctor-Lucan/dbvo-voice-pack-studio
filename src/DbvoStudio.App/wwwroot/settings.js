@@ -724,7 +724,7 @@ function librarySection() {
           if (!(await confirmBox('Change library location?', `An empty folder gets a copy of your current library; a folder that already holds a library is used as it is. The app restarts afterwards.\n\n${folder}`, 'Change and restart'))) return;
           try { await rpc('library.change', { path: folder }); } catch (e) { fail(e); }
         } }, 'Change…'))),
-    srow('Backups to keep', 'Made automatically before imports, deletes, generation and FOMOD builds (generation and build backups at most every 10 minutes, kept separately).', h('div.row', keep,
+    srow('Backups to keep', 'Made automatically before imports, deletes, generation and FOMOD builds, of only the files each one changes (kept separately from Back up now).', h('div.row', keep,
       h('button.btn.sm', { title: 'Zip all projects and settings into the backups folder now', onclick: async () => { const p = await rpc('backup.now', { reason: 'manual' }); toast('Backup: ' + p); } }, 'Back up now'))),
     fuzCacheRow());
 }

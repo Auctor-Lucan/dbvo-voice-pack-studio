@@ -1,0 +1,6 @@
+Version 12.4.15
+
+Player Grunts Tool
+- Smart Player Voice System lines have a Lips switch. On: the mouth moves while the line plays. Off: it stays still, for inner thoughts and narration. You can mix both in one event, and Lips off for all sets every line of the event.
+- Grunts (attacks, blocks, Eagle Eye and so on) now get their subtitles in the export too. SPVS shows them when the sound is set to Script-based in its MCM.
+- Save all tries also works when you redo a line: the try you picked replaces the line and the others are added right after it.

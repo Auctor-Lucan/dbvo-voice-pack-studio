@@ -166,7 +166,7 @@ public sealed partial class Backend
                     // Only a real project folder: the grunts folder also holds the DDF library (grunts\ddf) and custom events.
                     var dir = _lib.GruntsFolder(id);
                     if (!GruntService.ValidProjectId(id) || !File.Exists(Path.Combine(dir, "project.json"))) throw new InvalidOperationException("That isn't a Player Grunts project.");
-                    _lib.Backup("before-delete-grunts", _settings.BackupsToKeep);
+                    _lib.BackupFiles(_lib.JsonFilesIn(dir), "before-delete-grunts", _settings.BackupsToKeep);
                     // A file outside the project that still carries an effect (made before effects went on a copy) gets its
                     // original back before the project's copies of the originals go with the folder.
                     int restored = 0;
@@ -490,7 +490,7 @@ public sealed partial class Backend
     private static object GrLineDto(GruntLine l, string folder)
     {
         var path = GruntService.SourcePath(l, folder);
-        return new { l.Id, l.Source, path, file = Path.GetFileName(path), exists = File.Exists(path), l.Origin, l.Text, l.Spoken, l.FileName, l.Slot, l.DurationSeconds, l.SampleRate, l.Channels, l.Lufs, l.AddedUtc, l.Reverb, effectId = l.Reverb ? (l.EffectId.Length > 0 ? l.EffectId : "inner") : "", soften = l.Soften, l.PeakDb, l.TrimStart, l.TrimEnd, l.FadeInMs, l.FadeOutMs, wav = path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) };
+        return new { l.Id, l.Source, path, file = Path.GetFileName(path), exists = File.Exists(path), l.Origin, l.Text, l.Spoken, l.FileName, l.LipsOff, l.Slot, l.DurationSeconds, l.SampleRate, l.Channels, l.Lufs, l.AddedUtc, l.Reverb, effectId = l.Reverb ? (l.EffectId.Length > 0 ? l.EffectId : "inner") : "", soften = l.Soften, l.PeakDb, l.TrimStart, l.TrimEnd, l.FadeInMs, l.FadeOutMs, wav = path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) };
     }
 
     /// <summary>Reads length, rate and channels of new lines (outside the page lock; quick per file).</summary>
@@ -585,6 +585,7 @@ public sealed partial class Backend
         {
             if (p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String) line.Text = t.GetString()!;
             if (p.TryGetProperty("fileName", out var fn) && fn.ValueKind == JsonValueKind.String) line.FileName = Path.GetFileNameWithoutExtension(fn.GetString()!.Trim());
+            if (NB(p, "lipsOff") is { } lo) line.LipsOff = lo;
             if (p.TryGetProperty("slot", out var sl) && sl.ValueKind == JsonValueKind.String)
             {
                 var slot = sl.GetString()!;
@@ -612,6 +613,7 @@ public sealed partial class Backend
             {
                 if (!File.Exists(path) || !GruntService.IsAudio(path)) throw new InvalidOperationException("Pick an audio file.");
                 GruntService.ReleaseReverb(proj, line, GrFolder(proj));
+                GruntService.ClearTrim(line);
                 line.Source = path; line.Origin = "import"; line.DurationSeconds = 0; line.Lufs = null;
                 _ = Task.Run(() => GrProbe(proj, new List<GruntLine> { line }));
             }
@@ -629,6 +631,7 @@ public sealed partial class Backend
         {
             var st = GruntService.State(proj, id);
             if (NB(p, "skipped") is { } sk) st.Skipped = sk;
+            if (NB(p, "lipsOff") is { } lo) foreach (var l in st.Lines) l.LipsOff = lo;
             if (p.TryGetProperty("note", out var n) && n.ValueKind == JsonValueKind.String) st.Note = n.GetString()!;
             if (B(p, "clear"))
             {
@@ -1003,7 +1006,7 @@ public sealed partial class Backend
             foreach (var (rel, pitch, speed) in made)
             {
                 var w = GruntService.ProbeWavHeader(Path.Combine(GrFolder(proj), rel));
-                var nl = new GruntLine { Source = rel, Origin = "generated", Text = line.Text, Spoken = line.Spoken, DurationSeconds = w?.Seconds ?? 0, SampleRate = w?.SampleRate ?? 0, Channels = w?.Channels ?? 1 };
+                var nl = new GruntLine { Source = rel, Origin = "generated", Text = line.Text, Spoken = line.Spoken, LipsOff = line.LipsOff, DurationSeconds = w?.Seconds ?? 0, SampleRate = w?.SampleRate ?? 0, Channels = w?.Channels ?? 1 };
                 st.Lines.Insert(Math.Min(at++, st.Lines.Count), nl);
             }
             st.Skipped = false;
@@ -1331,6 +1334,7 @@ public sealed partial class Backend
                         GruntService.ReleaseReverb(proj, line, folder);
                         if (!Path.IsPathRooted(line.Source) && !proj.Events.Values.SelectMany(s => s.Lines).Any(l => l != line && l.Source == line.Source))
                             deleteAfterSave = GruntService.SourcePath(line, folder);
+                        GruntService.ClearTrim(line);
                         line.Source = rel; line.Origin = "generated";
                     }
                     else
@@ -1357,29 +1361,17 @@ public sealed partial class Backend
                     return new { line = GrLineDto(line, folder), project = GrDto(proj) };
                 });
             case "grunts.commitAll":
-                // Every try becomes a line of its own (events that take any number of lines; not a part or a line being redone).
+                // Every try becomes a line (events that take any number of lines); redoing a line, the picked try replaces it.
                 return await Locked(() =>
                 {
                     var (proj, ev, key, d) = GrDraft(p, false);
-                    if (ev.Kind == "slots" || d.ReplaceLineId.Length > 0) throw new InvalidOperationException("This event takes one take per part: pick the try to save.");
                     if (p.TryGetProperty("subtitle", out var su) && su.ValueKind == JsonValueKind.String) d.Subtitle = su.GetString()!;
-                    var folder = GrFolder(proj);
-                    var st = GruntService.State(proj, ev.Id);
-                    int n = 0;
-                    foreach (var t in d.Tries.ToList())
-                    {
-                        var src = Path.Combine(folder, t.File);
-                        if (!File.Exists(src)) continue; // a try whose audio is gone is skipped (and reported below)
-                        var rel = GruntBulk.CopyToNewTake(src, folder, ev.Id, move: true);
-                        st.Lines.Add(new GruntLine { Source = rel, Origin = "generated", Text = d.Subtitle.Trim(), Spoken = t.Spoken, DurationSeconds = t.Seconds, SampleRate = 44100, Channels = 1 });
-                        n++;
-                    }
-                    if (n == 0) throw new InvalidOperationException("The tries' audio files are gone; make new tries.");
-                    int missing = d.Tries.Count - n;
-                    st.Skipped = false;
+                    if (S(p, "tryId") is { Length: > 0 } pick) d.SelectedId = pick;
+                    var r = GruntService.SaveAllTries(proj, ev, d, GrFolder(proj));
                     proj.Drafts.Remove(key);
                     _lib.Save(proj);
-                    return new { saved = n, missing, project = GrDto(proj) };
+                    if (r.DeleteAfterSave != null) try { File.Delete(r.DeleteAfterSave); } catch { }
+                    return new { saved = r.Saved, missing = r.Missing, replaced = r.Replaced, project = GrDto(proj) };
                 });
             default: return await DispatchGruntKinds(m, p);
         }

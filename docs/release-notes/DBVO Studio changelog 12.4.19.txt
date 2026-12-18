@@ -1,0 +1,5 @@
+Version 12.4.19
+
+Start-up
+- The first start after an update is no longer slow. The app kept its list of mods and patches only until the next update, then read every project file again to rebuild it (over a GB on a big library). The list now stays across updates.
+- The check from 12.4.12 that restores double spaces in iterations no longer reads every mod file at each start. It runs until one pass finds nothing to repair, then stops.

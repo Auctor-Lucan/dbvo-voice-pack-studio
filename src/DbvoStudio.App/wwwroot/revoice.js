@@ -101,6 +101,8 @@ export async function revoiceView(id) {
     exp.addEventListener('click', () => popupMenu(exp, [
       { label: 'Export .fuz files to the output folder', sub: `${proj.outputFolder || '(set the output folder in Setup first)'}\\Sound\\Voice\\<plugin>\\<voice type>\\<file>.fuz, the game's own paths (replaces files already there)` + (proj.plans.length ? '. Also the new voice type plugin, SkyPatcher and FLM files.' : ''), onclick: () => doExport(true) },
       { label: 'Export, but keep files already there', sub: 'The same, but .fuz files that exist in the output folder are left as they are', onclick: () => doExport(false) },
+      { label: 'Export WAV + LIP files', sub: `${proj.wavLipFolder || '(set the WAV + LIP folder in Setup first)'}\\Sound\\Voice\\<plugin>\\<voice type>\\<file>.wav + .lip, the chosen take of each line (replaces files already there)`, onclick: doWavLip },
+      proj.wavLipFolder ? { label: 'Open the WAV + LIP folder', sub: proj.wavLipFolder, onclick: () => rpc('open.path', { path: proj.wavLipFolder }) } : null,
       proj.plans.length ? { label: 'Only the new voice type pack', sub: 'Plugin + SkyPatcher + FLM + install notes', onclick: writePack } : null,
       proj.outputFolder ? { label: 'Open the output folder', sub: proj.outputFolder, onclick: () => rpc('open.path', { path: proj.outputFolder }) } : null,
     ].filter(Boolean)));
@@ -147,6 +149,24 @@ export async function revoiceView(id) {
         removeStale = v === 'delete';
       }
       await rpc('revoice.export', { id, overwrite, removeStale });
+    } catch (e) { fail(e); }
+  }
+
+  async function doWavLip() {
+    if (!proj.wavLipFolder) { toast('Set the WAV + LIP folder in Setup first.', true); setTab('setup'); return; }
+    try { await rpc('revoice.exportWavLip', { id }); } catch (e) { fail(e); }
+  }
+
+  // Delete every take except the one in use, for the ticked lines (ids) or all lines (null). Asks first: no undo.
+  async function purgeTakes(ids) {
+    const n = ids ? ids.length : proj.lines.length;
+    const extra = proj.lines.filter((l) => (!ids || ids.includes(l.id)) && l.takes.some((t) => t.id !== l.sel && !t.kept)).reduce((a, l) => a + l.takes.filter((t) => t.id !== l.sel && !t.kept).length, 0);
+    if (!extra) { toast('No unused takes to delete.'); return; }
+    if (!(await confirmBox('Delete unused takes?', `For ${n} line(s), every take except the one in use is deleted with its WAV and LIP files: ${extra} take(s). This can't be undone.`, 'Delete', true))) return;
+    try {
+      const r = await rpc('revoice.purgeTakes', { id, lineIds: ids });
+      proj = r.project; reindex(); renderAll();
+      toast(`${r.removed} take(s) deleted.`);
     } catch (e) { fail(e); }
   }
 
@@ -202,6 +222,7 @@ export async function revoiceView(id) {
       sec('Options', null,
         srow('Name', null, (() => { const i = h('input', { type: 'text', value: proj.name, style: { width: '100%' } }); i.addEventListener('change', () => save({ name: i.value.trim() || proj.name })); return i; })()),
         srow('Output folder', 'Exports go here as Sound\\Voice\\<plugin>\\<voice type>\\<file>.fuz, ready to zip or pack into a BSA. Use an empty folder or a new MO2 mod folder.', folderField(proj.outputFolder, (f) => save({ outputFolder: f }))),
+        srow('WAV + LIP folder', 'Export ▾ → Export WAV + LIP files writes the chosen take of each line here as Sound\\Voice\\<plugin>\\<voice type>\\<file>.wav and .lip. Use another folder than the output folder.', folderField(proj.wavLipFolder, (f) => save({ wavLipFolder: f }))),
         srow('Base game', proj.baseGameFolder ? 'Skyrim.esm, the DLCs, the vanilla voice archives and strings from ' + proj.baseGameFolder : 'Set the base game folder in Global Settings → General first.',
           h('div.row', switchEl(proj.useBaseGame, (v) => save({ useBaseGame: v }), 'Use the base game', { title: 'Read the vanilla masters, voices and strings' }),
             h('button.btn.sm', { title: 'Look for the base game files again', onclick: () => save({ refreshBaseGame: true }) }, 'Refresh'))),
@@ -729,7 +750,7 @@ export async function revoiceView(id) {
         { label: 'Include', onclick: () => bulk('include', sel) },
         { label: 'Flag to revisit', onclick: () => bulk('markOn', sel) },
         { label: 'Clear flags', onclick: () => bulk('markOff', sel) },
-        { label: 'Keep only the used take', sub: 'Deletes the other takes and their files', onclick: () => bulk('keepUsedTake', sel) },
+        { label: 'Keep only the used take', sub: 'Deletes the other takes and their files (asks first)', onclick: () => purgeTakes(sel) },
         { label: 'Untick all', onclick: () => { grid.selected.clear(); grid.paint(true); renderActions(); } },
       ]);
     });
@@ -760,11 +781,17 @@ export async function revoiceView(id) {
       onPick: (k) => k === 'missing' ? generate('missing') : k === 'edited' ? generate('edited') : k === 'flagged' ? generate('marked') : k === 'all' ? generate('all')
         : generate('selected', (k === 'ticked' ? tickedL : k === 'failed' ? failedL : unsure).map((l) => l.id)),
     });
+    const takesBtn = h('button.btn', { disabled: !!app.job, title: app.job ? 'Wait for the running task to finish' : 'Delete takes you no longer need' }, 'Takes ▾');
+    takesBtn.addEventListener('click', () => popupMenu(takesBtn, [
+      { label: `Keep only the used take · ticked lines (${sel.length})`, sub: 'Deletes the other takes and their WAV and LIP files (asks first)', onclick: () => sel.length ? purgeTakes(sel) : toast('Tick the box of one or more rows first.', true) },
+      { label: 'Keep only the used take · all lines', sub: 'Deletes every take that is not the one in use, with its files (asks first)', onclick: () => purgeTakes(null) },
+    ]));
     clear(actions).append(
       helpButton('lines'),
       h('span.stat', h('b', String(c.done)), ` / ${c.active} ${proj.voiceChanger ? 'converted' : 'generated'}`, c.failed ? h('span', { style: { color: 'var(--bad)' } }, ` · ${c.failed} failed`) : '', ` · ${c.silent} silent now`, who ? h('span.faint', ` · ${who} only`) : ''),
       h('div.spacer'),
       sel.length ? bulkBtn : null,
+      takesBtn,
       h('button.btn' + (review ? '.review-on' : ''), { title: review ? 'End Review (Esc)' : 'Listen through the lines with the keyboard: Space plays, A approves and moves on, R makes a new take, F flags', onclick: () => setReview(!review) }, review ? '■ End review' : '▶ Review'),
       h('button.btn', { title: `Check takes${sel.length ? ` of the ${sel.length} ticked line(s)` : ' of every line shown'}: Whisper compares what is said with the line, plus loudness and clipping. Flags only, deletes nothing.`, onclick: () => qaRun(sel.length ? sel : grid.rows.filter((l) => l.takes.length && !l.excl).map((l) => l.id)) }, 'Check takes'),
       genBtn);
@@ -1304,7 +1331,7 @@ export async function revoiceView(id) {
       if (d.kind === 'revoice-scan' && d.ok) { if (proj.lines.length && tab === 'setup') { tab = 'speakers'; store.set('rv-tab:' + id, tab); } toast(`Scan done: ${d.report.lines.toLocaleString()} voice files to make, ${d.report.withOriginal.toLocaleString()} with a current file.`); }
       if (d.kind === 'revoice-export' && d.ok !== undefined && d.report) {
         const folders = Object.entries(d.report.folders || {}).sort((a, b) => a[0].localeCompare(b[0]));
-        await modal('Exported', [h('div.kv', h('div', 'Written'), h('div', String(d.report.written)), h('div', 'Kept (already there)'), h('div', String(d.report.skipped || 0)), d.report.removed ? h('div', 'Old files deleted') : null, d.report.removed ? h('div', String(d.report.removed)) : null, h('div', 'Failed'), h('div', String(d.report.failed)), h('div', 'Folder'), h('div', pathText(d.folder))),
+        await modal(d.wavLip ? 'Exported WAV + LIP' : 'Exported', [h('div.kv', h('div', d.wavLip ? 'Lines written (.wav + .lip)' : 'Written'), h('div', String(d.report.written)), d.wavLip ? null : h('div', 'Kept (already there)'), d.wavLip ? null : h('div', String(d.report.skipped || 0)), d.report.removed ? h('div', 'Old files deleted') : null, d.report.removed ? h('div', String(d.report.removed)) : null, h('div', 'Failed'), h('div', String(d.report.failed)), h('div', 'Folder'), h('div', pathText(d.folder))),
           folders.length ? h('div', h('div.field-label', 'Written to'), pathList(folders.map(([f]) => f + '\\'), { suffix: (_, i) => h('span.faint', `  ${folders[i][1]}`) })) : null,
           d.report.files.length ? h('div', h('div.field-label', 'New voice type pack'), pathList(d.report.files)) : null,
           d.report.errors.length ? h('div.box.mono', { style: { maxHeight: '160px', overflow: 'auto' } }, d.report.errors.slice(0, 50).join('\n')) : null],

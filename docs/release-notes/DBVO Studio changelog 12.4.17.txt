@@ -1,0 +1,9 @@
+Version 12.4.17
+
+Phase 2
+- Generating a batch starts within seconds again. Before a batch the app now backs up only the patch being generated, instead of every project file in the library, which had grown to take 1-2 minutes. Deleting, importing and building still back up the whole library.
+
+NPC Revoice Tool
+- New: Export ▾ → Export WAV + LIP files. Writes the take in use of each line as .wav and .lip to a WAV + LIP folder you set in Setup, at the game's own Sound\Voice\<plugin>\<voice type> paths. The .fuz export is unchanged.
+- New: Takes ▾ in the status bar deletes every take except the one in use, for the ticked lines or for all lines, with its WAV and LIP files.
+- Deleting unused takes now asks first. Before, the Ticked ▾ menu deleted them at once.

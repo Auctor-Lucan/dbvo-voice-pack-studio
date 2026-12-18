@@ -223,6 +223,8 @@ public sealed class GruntLine
     public string Spoken { get; set; } = "";
     /// <summary>SPVS script-based events: the file name to export as (no extension). Empty = numbered.</summary>
     public string FileName { get; set; } = "";
+    /// <summary>SPVS events (not shouts): the mouth stays still while this line plays (inner thoughts, narration). Exported as .xwm, which SPVS plays without lip sync.</summary>
+    public bool LipsOff { get; set; }
     /// <summary>Slots events: the slot this line fills.</summary>
     public string Slot { get; set; } = "";
     public double DurationSeconds { get; set; }

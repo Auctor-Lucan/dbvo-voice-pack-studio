@@ -110,7 +110,7 @@ public sealed partial class Backend
                     if (_jobCts != null) throw new InvalidOperationException("Another task is still running (see the bar at the top). Wait for it to finish, or press Cancel there.");
                     var patch = LoadPatch(S(p, "id"));
                     var other = LoadPatch(S(p, "sourceId"));
-                    _lib.Backup("before merging takes");
+                    _lib.BackupPatch(patch.Id, "before merging takes"); // the merge changes only this patch
                     var (takes, lines, onlyThere) = new Phase2Service(_lib, Runtime()).MergeTakes(patch, LoadVoice(patch.VoicePackId), other);
                     return new { takes, lines, onlyThere, patch = PatchDto(patch) };
                 });
@@ -333,8 +333,8 @@ public sealed partial class Backend
         {
             try
             {
-                _lib.Backup("before importing a pack");
                 var patch = LoadPatch(id);
+                _lib.BackupPatch(patch.Id, "before importing a pack"); // the import changes only this patch
                 var voice = LoadVoice(patch.VoicePackId);
                 var progress = new DirectProgress<GenerationProgress>(g => Emit("progress", new { kind = "import", g.Done, g.Total, g.Failed, g.Current }));
                 int n = await new Phase2Service(_lib, Runtime()).ImportLegacyAsync(patch, voice, folder, Tools(), progress, ct, _gate);

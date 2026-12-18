@@ -1,0 +1,4 @@
+Version 12.4.16
+
+Player Grunts Tool
+- When a line gets a new take or another audio file, the old trim and fades no longer stay on it. Before, they could cut off the new take.

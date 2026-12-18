@@ -208,6 +208,69 @@ public class GruntTests : IDisposable
     }
 
     [Fact]
+    public void Spvs_lips_off_writes_that_line_as_xwm_and_grunts_get_subtitles()
+    {
+        var cat = GruntCatalogs.BuiltIn(GruntTargets.Spvs);
+        var proj = new GruntProject { Name = "S", Target = GruntTargets.Spvs, OutputFolder = Path.Combine(_dir, "out") };
+        proj.Spvs.Slot = "FemaleCustom02";
+        var ev = cat.Events.First(e => e.Key == "VanillaEnterEagleEye");
+        var lines = GruntService.AddFiles(proj, ev, new[] { Tone("said.wav", 0.3, 200), Tone("thought.wav", 0.3, 210) });
+        lines[0].Text = "Mercy denied."; lines[1].Text = "The world waned."; lines[1].LipsOff = true;
+        var root = @"Sound\SPVS_AdditionalVoice\CustomVoiceType\FemaleCustom02\_Vanilla\EnterEagleEye\vanillaentereagleeye_";
+        foreach (var (fmt, ext) in new[] { ("wav", ".wav"), ("fuz", ".fuz"), ("xwm", ".xwm") })
+        {
+            proj.Audio.Format = fmt;
+            var plan = GruntService.Plan(proj, cat, _dir, null, new GruntService.AppTools(true, true, true));
+            Assert.False(plan.HasErrors);
+            Assert.Equal(fmt, plan.Files.Single(f => f.Rel == root + "01" + ext).Format);
+            Assert.Equal("xwm", plan.Files.Single(f => f.Rel == root + "02.xwm").Format);
+            Assert.Contains(plan.Files, f => f.Rel == root + "01.toml");
+            Assert.Contains(plan.Files, f => f.Rel == root + "02.toml");
+            Assert.All(plan.Files.Where(f => f.Kind == "audio" && f.Line == lines[1]), f => Assert.EndsWith(".xwm", f.Rel)); // the vanilla-based files too
+        }
+        proj.Audio.Format = "wav";
+        Assert.Contains(GruntService.Plan(proj, cat, _dir, null, new GruntService.AppTools(true, false, false)).Issues, i => i.Severity == "error" && i.Text.Contains("Lips off"));
+        lines[0].FileName = lines[1].FileName = "same"; // same.wav and same.xwm would share one subtitle file
+        Assert.Contains(GruntService.Plan(proj, cat, _dir, null, new GruntService.AppTools(true, true, true)).Issues, i => i.Severity == "error" && i.Text.Contains("written as same"));
+    }
+
+    [Fact]
+    public void Save_all_tries_replaces_the_redone_line_with_the_picked_try_and_adds_the_rest_after_it()
+    {
+        var cat = GruntCatalogs.BuiltIn(GruntTargets.Spvs);
+        var proj = new GruntProject { Name = "S", Target = GruntTargets.Spvs };
+        var ev = cat.Events.First(e => e.Key == "VanillaBlock");
+        var own = Tone("07.wav", 0.3, 200);
+        var lines = GruntService.AddFiles(proj, ev, new[] { own, Tone("08.wav", 0.3, 210) });
+        lines[0].LipsOff = true; lines[0].FileName = "block7"; lines[0].TrimStart = 0.1; lines[0].TrimEnd = 0.2; lines[0].FadeInMs = 5; lines[0].FadeOutMs = 5;
+        GruntDraft Draft(string replace)
+        {
+            var d = new GruntDraft { EventId = ev.Id, ReplaceLineId = replace, Subtitle = "(Laughs)" };
+            Directory.CreateDirectory(Path.Combine(_dir, "drafts"));
+            foreach (var n in new[] { "a", "b", "c" }) { var t = new GruntTry { Spoken = n, Seconds = 1, File = Path.Combine("drafts", Guid.NewGuid() + ".wav") }; File.Copy(own, Path.Combine(_dir, t.File)); d.Tries.Add(t); }
+            return d;
+        }
+        var redo = Draft(lines[0].Id);
+        Assert.Throws<InvalidOperationException>(() => GruntService.SaveAllTries(proj, ev, redo, _dir)); // nothing picked: nothing is saved
+        redo.SelectedId = redo.Tries[1].Id;
+        var r = GruntService.SaveAllTries(proj, ev, redo, _dir);
+        Assert.Equal((3, 0, true, (string?)null), r); // the user's own 07.wav is never deleted
+        var st = GruntService.State(proj, ev.Id).Lines;
+        Assert.Equal(new[] { "b", "a", "c", "" }, st.Select(l => l.Spoken));
+        Assert.Same(lines[0], st[0]);
+        Assert.Equal("block7", st[0].FileName);
+        Assert.Equal((0, 0, 0, 0), (st[0].TrimStart, st[0].TrimEnd, st[0].FadeInMs, st[0].FadeOutMs)); // the old take's trim would cut the new one
+        Assert.Equal(new[] { true, true, true, false }, st.Select(l => l.LipsOff));
+        Assert.All(st.Take(3), l => { Assert.Equal("(Laughs)", l.Text); Assert.True(File.Exists(GruntService.SourcePath(l, _dir))); });
+        Assert.True(File.Exists(own));
+        Assert.Equal(3, st.Take(3).Select(l => l.Source).Distinct().Count());
+
+        r = GruntService.SaveAllTries(proj, ev, Draft(""), _dir); // not redoing a line: all at the end
+        Assert.False(r.Replaced);
+        Assert.Equal(new[] { "b", "a", "c", "", "a", "b", "c" }, st.Select(l => l.Spoken));
+    }
+
+    [Fact]
     public async Task Loudness_is_brought_to_the_target_without_passing_the_peak_ceiling()
     {
         var ff = Ffmpeg();

@@ -153,6 +153,9 @@ public static partial class GruntService
 
     // ------------------------------------------------------------------ trim and fades (not destructive)
 
+    /// <summary>For a line that gets other audio: the old audio's trim and fades don't fit it.</summary>
+    public static void ClearTrim(GruntLine line) { line.TrimStart = 0; line.TrimEnd = 0; line.FadeInMs = 0; line.FadeOutMs = 0; }
+
     public static bool HasTrim(GruntLine l) => l.TrimStart > 0.0005 || l.TrimEnd > 0.0005 || l.FadeInMs > 0.5 || l.FadeOutMs > 0.5;
     public static string TrimKey(GruntLine l) => HasTrim(l) ? string.Format(CultureInfo.InvariantCulture, "{0:0.###}-{1:0.###}-{2:0}-{3:0}", l.TrimStart, l.TrimEnd, l.FadeInMs, l.FadeOutMs) : "";
 
@@ -311,6 +314,43 @@ public static partial class GruntService
         }
         catch { }
         return null;
+    }
+
+    // ------------------------------------------------------------------ text-to-speech tries
+
+    /// <summary>
+    /// Saves every try of a text-to-speech workspace to a pool event. Redoing a line: the picked try replaces that line's audio
+    /// (its place, name and Lips switch stay) and the others go in right after it; otherwise each try is a new line at the end.
+    /// Returns the old audio file to delete once the project is saved (only a file the project owns).
+    /// </summary>
+    public static (int Saved, int Missing, bool Replaced, string? DeleteAfterSave) SaveAllTries(GruntProject p, GruntEventDef ev, GruntDraft d, string folder)
+    {
+        if (ev.Kind == "slots") throw new InvalidOperationException("This event takes one take per part: pick the try to save.");
+        var st = State(p, ev.Id);
+        var tries = d.Tries.Where(t => File.Exists(Path.Combine(folder, t.File))).ToList(); // a try whose audio is gone is skipped (and reported)
+        if (tries.Count == 0) throw new InvalidOperationException("The tries' audio files are gone; make new tries.");
+        var redo = d.ReplaceLineId.Length > 0 ? st.Lines.FirstOrDefault(l => l.Id == d.ReplaceLineId) : null;
+        var pick = redo == null ? null : tries.FirstOrDefault(t => t.Id == d.SelectedId) ?? throw new InvalidOperationException("Pick the try that replaces the line first.");
+        string? delete = null;
+        int at = redo == null ? st.Lines.Count : st.Lines.IndexOf(redo) + 1;
+        foreach (var t in tries)
+        {
+            GruntLine line;
+            if (t == pick)
+            {
+                line = redo!;
+                ReleaseReverb(p, line, folder);
+                ClearTrim(line);
+                if (!Path.IsPathRooted(line.Source) && !p.Events.Values.SelectMany(s => s.Lines).Any(l => l != line && l.Source == line.Source))
+                    delete = SourcePath(line, folder);
+            }
+            else st.Lines.Insert(at++, line = new GruntLine { LipsOff = redo?.LipsOff ?? false });
+            line.Source = GruntBulk.CopyToNewTake(Path.Combine(folder, t.File), folder, ev.Id, move: true);
+            line.Origin = "generated"; line.Text = d.Subtitle.Trim(); line.Spoken = t.Spoken;
+            line.DurationSeconds = t.Seconds; line.SampleRate = 44100; line.Channels = 1; line.Lufs = null;
+        }
+        st.Skipped = false;
+        return (tries.Count, d.Tries.Count - tries.Count, redo != null, delete);
     }
 
     // ------------------------------------------------------------------ subtitles .toml
